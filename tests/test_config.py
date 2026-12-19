@@ -1,0 +1,129 @@
+from pathlib import Path
+
+import pytest
+
+from backend.config import (
+    Condition,
+    Settings,
+    load_conditions,
+    load_evidence_weights,
+)
+
+ENV_KEYS = (
+    "NCBI_API_KEY",
+    "NCBI_EMAIL",
+    "PINECONE_API_KEY",
+    "PINECONE_INDEX",
+    "NEO4J_URI",
+    "NEO4J_USER",
+    "NEO4J_PASSWORD",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_MODEL",
+    "GOOGLE_API_KEY",
+    "GEMINI_MODEL",
+    "LANGSMITH_API_KEY",
+    "LANGSMITH_TRACING",
+)
+
+
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "NCBI_API_KEY=ncbi-test-key",
+                "NCBI_EMAIL=test@example.com",
+                "PINECONE_API_KEY=pinecone-test-key",
+                "PINECONE_INDEX=test-index",
+                "NEO4J_URI=bolt://neo4j.test:7687",
+                "NEO4J_USER=tester",
+                "NEO4J_PASSWORD=secret",
+                "OLLAMA_BASE_URL=http://ollama.test:11434",
+                "OLLAMA_MODEL=test-model",
+                "GOOGLE_API_KEY=google-test-key",
+                "GEMINI_MODEL=gemini-test",
+                "LANGSMITH_API_KEY=langsmith-test-key",
+                "LANGSMITH_TRACING=true",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.ncbi_api_key is not None
+    assert settings.ncbi_api_key.get_secret_value() == "ncbi-test-key"
+    assert settings.ncbi_email == "test@example.com"
+    assert settings.pinecone_index == "test-index"
+    assert settings.neo4j_uri == "bolt://neo4j.test:7687"
+    assert settings.neo4j_user == "tester"
+    assert settings.neo4j_password is not None
+    assert settings.neo4j_password.get_secret_value() == "secret"
+    assert settings.ollama_model == "test-model"
+    assert settings.gemini_model == "gemini-test"
+    assert settings.langsmith_tracing is True
+
+
+def test_settings_defaults_without_env_file(clean_env: None) -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.pinecone_index == "womens-health"
+    assert settings.neo4j_uri == "bolt://localhost:7687"
+    assert settings.ollama_model == "llama3.1:8b"
+    assert settings.ncbi_api_key is None
+    assert settings.langsmith_tracing is False
+
+
+def test_secrets_are_masked_in_repr(tmp_path: Path, clean_env: None) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("PINECONE_API_KEY=do-not-print\n", encoding="utf-8")
+
+    assert "do-not-print" not in repr(Settings(_env_file=env_file))
+
+
+def test_conditions_yaml() -> None:
+    conditions = load_conditions()
+
+    assert "pcos" in conditions
+    pcos = conditions["pcos"]
+    assert isinstance(pcos, Condition)
+    assert pcos.name == "Polycystic ovary syndrome"
+    assert pcos.mesh_id == "D011085"
+    assert '"polycystic ovary syndrome"[MeSH]' in pcos.query
+    assert isinstance(pcos.max_papers, int)
+    assert pcos.max_papers == 3000
+
+
+def test_evidence_weights_yaml() -> None:
+    weights = load_evidence_weights()
+
+    expected = {
+        "Meta-Analysis",
+        "Systematic Review",
+        "Randomized Controlled Trial",
+        "Observational Study",
+        "Cohort Studies",
+        "Case-Control Studies",
+        "Review",
+        "Case Reports",
+        "default",
+    }
+    assert set(weights) == expected
+    assert all(isinstance(value, float) for value in weights.values())
+    assert all(0.0 <= value <= 1.0 for value in weights.values())
+    assert weights["Meta-Analysis"] == 1.0
+    assert weights["default"] == 0.3
+
+
+def test_evidence_weights_require_default(tmp_path: Path) -> None:
+    path = tmp_path / "weights.yaml"
+    path.write_text("Review: 0.3\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="default"):
+        load_evidence_weights(path)
