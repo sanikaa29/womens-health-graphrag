@@ -29,7 +29,8 @@ test:
 	$(BIN)/pytest
 
 neo4j-up:
-	@echo "neo4j-up: not implemented yet"
+	@docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Desktop and retry"; exit 1; }
+	docker compose up -d --wait --wait-timeout 120 neo4j
 
 neo4j-down:
-	@echo "neo4j-down: not implemented yet"
+	docker compose down
