@@ -80,6 +80,17 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
     assert settings.langsmith_tracing is False
 
 
+def test_empty_env_values_are_unset(tmp_path: Path, clean_env: None) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("PINECONE_API_KEY=\nPINECONE_INDEX=\nGEMINI_MODEL=\n", encoding="utf-8")
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.pinecone_api_key is None
+    assert settings.pinecone_index == "womens-health"
+    assert settings.gemini_model is None
+
+
 def test_secrets_are_masked_in_repr(tmp_path: Path, clean_env: None) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("PINECONE_API_KEY=do-not-print\n", encoding="utf-8")
