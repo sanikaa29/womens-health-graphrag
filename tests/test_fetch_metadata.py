@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -352,6 +353,44 @@ def test_force_and_reparse_are_exclusive(workspace: Path) -> None:
         s02.main(["--condition", "pcos", "--force", "--reparse"])
 
     assert info.value.code == 2
+
+
+def test_changed_pmids_file_triggers_rebuild_with_cache(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(s02, "BATCH_SIZE", 2)
+    use_session(monkeypatch, FakeEfetch())
+    s02.main(["--condition", "pcos"])
+    directory = workspace / "raw" / "pcos"
+    write_result(search_result(["1", "2", "3", "4", "9"]), directory / "pmids.json")
+    papers_path = directory / "papers.jsonl"
+    stamp = papers_path.stat().st_mtime - 10
+    os.utime(papers_path, (stamp, stamp))
+    session = FakeEfetch()
+    refresh_flags = use_session(monkeypatch, session)
+    capsys.readouterr()
+
+    assert s02.main(["--condition", "pcos"]) == 0
+
+    assert refresh_flags == [False]
+    assert session.requests == [["9"]]
+    assert [p["pmid"] for p in read_lines(papers_path)] == ["1", "2", "3", "4", "9"]
+    output = capsys.readouterr().out
+    assert "pmids.json has changed" in output
+    assert "efetch batches: 1 downloaded, 2 from cache" in output
+
+
+def test_unchanged_pmids_file_is_not_rebuilt(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_session(monkeypatch, FakeEfetch())
+    s02.main(["--condition", "pcos"])
+    forbid_network(monkeypatch)
+    capsys.readouterr()
+
+    assert s02.main(["--condition", "pcos"]) == 0
+
+    assert "Using existing" in capsys.readouterr().out
 
 
 def test_missing_pmids_file(workspace: Path) -> None:

@@ -470,3 +470,13 @@ def test_offline_works_without_credentials(tmp_path: Path) -> None:
     client = NcbiClient(None, "", cache_dir=tmp_path, offline=True)
 
     assert client.efetch(["1"]) == ARTICLE_SET
+
+
+def test_counts_downloads_and_cache_hits(tmp_path: Path) -> None:
+    session = FakeSession(FakeResponse(429, {}), RawResponse(200, ARTICLE_SET))
+    client = make_client(session, cache_dir=tmp_path)
+
+    client.efetch(["1"])
+    client.efetch(["1"])
+
+    assert (client.downloads, client.cache_hits) == (1, 1)

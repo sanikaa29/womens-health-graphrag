@@ -219,9 +219,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if papers_path.exists() and not args.force:
-        print(f"Using existing {display_path(papers_path)} (pass --force to fetch again)")
-        print(format_summary(load_outcome(directory, search), weights))
-        return 0
+        if papers_path.stat().st_mtime >= pmids_path.stat().st_mtime:
+            print(f"Using existing {display_path(papers_path)} (pass --force to fetch again)")
+            print(format_summary(load_outcome(directory, search), weights))
+            return 0
+        print(f"{display_path(pmids_path)} has changed: rebuilding, reusing cached batches")
 
     settings = get_settings()
     api_key, email = settings.ncbi_api_key, settings.ncbi_email
@@ -233,9 +235,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     with build_client(api_key.get_secret_value(), email, refresh=args.force) as client:
         outcome = fetch_papers(client, search, weights)
+        downloads, cache_hits = client.downloads, client.cache_hits
 
     write_outcome(outcome, directory)
     print(format_summary(outcome, weights))
+    print(f"efetch batches: {downloads} downloaded, {cache_hits} from cache")
     print(f"Saved {len(outcome.papers):,} papers to {display_path(papers_path)}")
     return 0
 
