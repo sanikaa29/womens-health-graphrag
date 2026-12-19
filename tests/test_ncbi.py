@@ -8,6 +8,7 @@ import requests
 
 from ingestion.ncbi import (
     EUTILS_BASE_URL,
+    MAX_EFETCH_IDS,
     TOOL_NAME,
     NcbiClient,
     NcbiError,
@@ -313,3 +314,129 @@ def test_context_manager_closes_session() -> None:
         pass
 
     assert session.closed
+
+
+# efetch
+
+ARTICLE_SET = b"<PubmedArticleSet><PubmedArticle/></PubmedArticleSet>"
+
+
+class RawResponse:
+    def __init__(self, status_code: int, content: bytes) -> None:
+        self.status_code = status_code
+        self.content = content
+
+    def json(self) -> Any:
+        raise ValueError("not JSON")
+
+
+def test_efetch_posts_ids_and_returns_xml() -> None:
+    session = FakeSession(RawResponse(200, ARTICLE_SET))
+
+    xml = make_client(session).efetch(["3", "1", "2"])
+
+    assert xml == ARTICLE_SET
+    call = session.calls[0]
+    assert call["url"] == f"{EUTILS_BASE_URL}/efetch.fcgi"
+    assert call["data"]["id"] == "3,1,2"
+    assert call["data"]["db"] == "pubmed"
+    assert call["data"]["retmode"] == "xml"
+    assert call["data"]["api_key"] == API_KEY
+    assert call["data"]["tool"] == TOOL_NAME
+
+
+@pytest.mark.parametrize("size", [0, MAX_EFETCH_IDS + 1])
+def test_efetch_rejects_bad_batch_sizes(size: int) -> None:
+    session = FakeSession()
+
+    with pytest.raises(ValueError, match="1 to 200 PMIDs"):
+        make_client(session).efetch([str(i) for i in range(size)])
+
+    assert session.calls == []
+
+
+def test_efetch_accepts_full_batch() -> None:
+    session = FakeSession(RawResponse(200, ARTICLE_SET))
+
+    make_client(session).efetch([str(i) for i in range(MAX_EFETCH_IDS)])
+
+    assert len(session.calls[0]["data"]["id"].split(",")) == MAX_EFETCH_IDS
+
+
+def test_efetch_retries_then_succeeds() -> None:
+    session = FakeSession(
+        RawResponse(429, b""),
+        requests.Timeout("slow"),
+        RawResponse(502, b"<html>bad gateway</html>"),
+        RawResponse(200, ARTICLE_SET),
+    )
+
+    assert make_client(session).efetch(["1"]) == ARTICLE_SET
+    assert len(session.calls) == 4
+
+
+def test_efetch_no_retry_on_400() -> None:
+    session = FakeSession(RawResponse(400, b"<ERROR>bad</ERROR>"))
+
+    with pytest.raises(NcbiError, match="efetch: HTTP 400"):
+        make_client(session).efetch(["1"])
+
+    assert len(session.calls) == 1
+
+
+def test_efetch_error_document_raises_with_key_redacted(tmp_path: Path) -> None:
+    body = f"<eFetchResult><ERROR>Invalid api_key {API_KEY}</ERROR></eFetchResult>".encode()
+    session = FakeSession(RawResponse(200, body))
+
+    with pytest.raises(NcbiError, match="efetch returned an error") as info:
+        make_client(session, cache_dir=tmp_path).efetch(["1"])
+
+    assert_safe(info.value)
+    assert "[redacted]" in str(info.value)
+    assert len(session.calls) == 1
+    assert list(tmp_path.rglob("*")) == []
+
+
+def test_efetch_errors_never_contain_key() -> None:
+    leak = f"{EUTILS_BASE_URL}/efetch.fcgi?api_key={API_KEY}"
+    session = FakeSession(*[requests.ConnectionError(leak)] * 2)
+
+    with pytest.raises(NcbiError) as info:
+        make_client(session, max_attempts=2).efetch(["1"])
+
+    assert_safe(info.value)
+
+
+def test_efetch_caches_raw_xml(tmp_path: Path) -> None:
+    session = FakeSession(RawResponse(200, ARTICLE_SET))
+    client = make_client(session, cache_dir=tmp_path)
+
+    first = client.efetch(["1", "2"])
+    second = client.efetch(["1", "2"])
+
+    assert first == second == ARTICLE_SET
+    assert len(session.calls) == 1
+    (cached,) = tmp_path.rglob("*.xml")
+    assert cached.parent == tmp_path / "efetch"
+    assert cached.read_bytes() == ARTICLE_SET
+    assert API_KEY not in cached.name
+
+
+def test_efetch_cache_key_depends_on_ids(tmp_path: Path) -> None:
+    session = FakeSession(RawResponse(200, ARTICLE_SET), RawResponse(200, ARTICLE_SET))
+    client = make_client(session, cache_dir=tmp_path)
+
+    client.efetch(["1", "2"])
+    client.efetch(["1", "3"])
+
+    assert len(session.calls) == 2
+
+
+def test_efetch_refresh_bypasses_cache(tmp_path: Path) -> None:
+    make_client(FakeSession(RawResponse(200, b"<old/>")), cache_dir=tmp_path).efetch(["1"])
+    session = FakeSession(RawResponse(200, ARTICLE_SET))
+
+    xml = make_client(session, cache_dir=tmp_path, refresh=True).efetch(["1"])
+
+    assert xml == ARTICLE_SET
+    assert next(tmp_path.rglob("*.xml")).read_bytes() == ARTICLE_SET
