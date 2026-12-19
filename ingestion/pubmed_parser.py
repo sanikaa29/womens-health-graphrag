@@ -11,6 +11,13 @@ OTHER_STUDY_TYPE = "Other"
 # These designs are MeSH headings rather than publication types, so they are only
 # consulted when no publication type matches.
 MESH_STUDY_DESIGNS = frozenset({"Cohort Studies", "Case-Control Studies"})
+# PubMed indexes these subtypes under a parent type: a [pt] search for the parent also
+# finds them, so they are classified as the parent.
+PUBLICATION_SUBTYPES = {
+    "Network Meta-Analysis": "Meta-Analysis",
+    "Equivalence Trial": "Randomized Controlled Trial",
+    "Pragmatic Clinical Trial": "Randomized Controlled Trial",
+}
 UNASSIGNED_CATEGORY = "UNASSIGNED"
 YEAR = re.compile(r"\b(\d{4})\b")
 
@@ -73,7 +80,7 @@ def classify_study_type(
 ) -> str:
     """Strongest study type, in the priority order of evidence_weights.yaml."""
     ranked = [name for name in weights if name != "default"]
-    pub_type_set = set(pub_types)
+    pub_type_set = {PUBLICATION_SUBTYPES.get(name, name) for name in pub_types}
     for name in ranked:
         if name in pub_type_set:
             return name

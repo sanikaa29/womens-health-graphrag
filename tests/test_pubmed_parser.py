@@ -178,10 +178,29 @@ def test_unknown_pmid_has_no_tier() -> None:
         (["Journal Article"], ["Case-Control Studies"], "Case-Control Studies"),
         (["Journal Article"], ["Meta-Analysis as Topic"], OTHER_STUDY_TYPE),
         (["Journal Article"], ["Review"], OTHER_STUDY_TYPE),
+        (["Journal Article", "Network Meta-Analysis"], [], "Meta-Analysis"),
+        (["Journal Article", "Equivalence Trial"], [], "Randomized Controlled Trial"),
+        (["Journal Article", "Pragmatic Clinical Trial"], [], "Randomized Controlled Trial"),
+        (["Network Meta-Analysis", "Systematic Review"], [], "Meta-Analysis"),
+        (["Equivalence Trial", "Review"], ["Cohort Studies"], "Randomized Controlled Trial"),
     ],
 )
 def test_classify_study_type(pub_types: list[str], mesh: list[str], expected: str) -> None:
     assert classify_study_type(pub_types, mesh, WEIGHTS) == expected
+
+
+def test_subtypes_keep_their_own_name_in_pub_types() -> None:
+    xml = b"""<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>7</PMID><Article>
+<ArticleTitle>T</ArticleTitle><PublicationTypeList>
+<PublicationType>Journal Article</PublicationType>
+<PublicationType>Network Meta-Analysis</PublicationType>
+</PublicationTypeList></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"""
+
+    (paper,) = parse_articles(xml, condition="pcos", tiers={}, weights=WEIGHTS).papers
+
+    assert paper.pub_types == ["Journal Article", "Network Meta-Analysis"]
+    assert paper.study_type == "Meta-Analysis"
+    assert paper.evidence_weight == 1.0
 
 
 def test_doctype_is_not_fetched(monkeypatch: pytest.MonkeyPatch) -> None:
