@@ -1,0 +1,70 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_DIR = PROJECT_ROOT / "config"
+CONDITIONS_PATH = CONFIG_DIR / "conditions.yaml"
+EVIDENCE_WEIGHTS_PATH = CONFIG_DIR / "evidence_weights.yaml"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    ncbi_api_key: SecretStr | None = None
+    ncbi_email: str | None = None
+
+    pinecone_api_key: SecretStr | None = None
+    pinecone_index: str = "womens-health"
+
+    neo4j_uri: str = "bolt://localhost:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: SecretStr | None = None
+
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.1:8b"
+
+    google_api_key: SecretStr | None = None
+    gemini_model: str | None = None
+
+    langsmith_api_key: SecretStr | None = None
+    langsmith_tracing: bool = False
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+class Condition(BaseModel):
+    name: str
+    mesh_id: str
+    query: str
+    max_papers: int = Field(gt=0)
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} must contain a mapping at the top level")
+    return data
+
+
+def load_conditions(path: Path = CONDITIONS_PATH) -> dict[str, Condition]:
+    return {key: Condition.model_validate(value) for key, value in _read_yaml(path).items()}
+
+
+def load_evidence_weights(path: Path = EVIDENCE_WEIGHTS_PATH) -> dict[str, float]:
+    weights = {str(key): float(value) for key, value in _read_yaml(path).items()}
+    if "default" not in weights:
+        raise ValueError(f"{path} must define a 'default' weight")
+    return weights

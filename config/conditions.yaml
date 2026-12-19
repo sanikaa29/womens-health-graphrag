@@ -1,0 +1,5 @@
+pcos:
+  name: Polycystic ovary syndrome
+  mesh_id: D011085
+  query: '"polycystic ovary syndrome"[MeSH] AND 2015:2026[dp] AND english[la] AND hasabstract'
+  max_papers: 3000

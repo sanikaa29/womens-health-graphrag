@@ -1,0 +1,9 @@
+Meta-Analysis: 1.0
+Systematic Review: 1.0
+Randomized Controlled Trial: 0.8
+Observational Study: 0.5
+Cohort Studies: 0.5
+Case-Control Studies: 0.4
+Review: 0.3
+Case Reports: 0.1
+default: 0.3
