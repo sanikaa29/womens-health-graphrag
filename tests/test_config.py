@@ -75,7 +75,8 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
 
     assert settings.pinecone_index == "womens-health"
     assert settings.neo4j_uri == "bolt://localhost:7687"
-    assert settings.ollama_model == "llama3.1:8b"
+    assert settings.ollama_model == "qwen3:8b"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.ncbi_api_key is None
     assert settings.langsmith_tracing is False
 
@@ -88,7 +89,7 @@ def test_empty_env_values_are_unset(tmp_path: Path, clean_env: None) -> None:
 
     assert settings.pinecone_api_key is None
     assert settings.pinecone_index == "womens-health"
-    assert settings.gemini_model is None
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
 
 
 def test_secrets_are_masked_in_repr(tmp_path: Path, clean_env: None) -> None:

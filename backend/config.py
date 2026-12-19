@@ -31,10 +31,10 @@ class Settings(BaseSettings):
     neo4j_password: SecretStr | None = None
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "llama3.1:8b"
+    ollama_model: str = "qwen3:8b"
 
     google_api_key: SecretStr | None = None
-    gemini_model: str | None = None
+    gemini_model: str | None = "gemini-3.5-flash-lite"
 
     langsmith_api_key: SecretStr | None = None
     langsmith_tracing: bool = False
