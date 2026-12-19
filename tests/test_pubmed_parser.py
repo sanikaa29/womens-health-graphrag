@@ -13,6 +13,7 @@ from ingestion.pubmed_parser import (
     ParsedBatch,
     classify_study_type,
     parse_articles,
+    strip_emails,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pubmed_sample.xml"
@@ -112,6 +113,49 @@ def test_authors(papers: dict[str, Paper]) -> None:
     ]
     assert papers["1002"].authors == [Author(name="PCOS Test Consortium")]
     assert papers["1003"].authors == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "School of Nursing, Tai'an, China. Electronic address: 18253037067@163.com.",
+            "School of Nursing, Tai'an, China.",
+        ),
+        ("SINA Trust, Karachi, Pakistan. Hina.shf19@gmail.com.", "SINA Trust, Karachi, Pakistan."),
+        (
+            "Dept of Medicine, Oslo, Norway; a.b@uio.no; c-d@ous-hf.no",
+            "Dept of Medicine, Oslo, Norway",
+        ),
+        ("Unit 3, Lyon, France (E-mail: x_y@chu-lyon.fr).", "Unit 3, Lyon, France."),
+        ("Clinic, Lima, Peru. EMAIL: Z@Clinic.PE", "Clinic, Lima, Peru."),
+        (
+            "Department of Gynecology, Test University, Berlin.",
+            "Department of Gynecology, Test University, Berlin.",
+        ),
+        ("someone@example.org", None),
+        ("", None),
+    ],
+)
+def test_strip_emails(text: str, expected: str | None) -> None:
+    assert strip_emails(text) == expected
+
+
+def test_affiliation_emails_are_removed() -> None:
+    xml = b"""<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>8</PMID><Article>
+<ArticleTitle>T</ArticleTitle><AuthorList><Author><LastName>Lee</LastName><ForeName>Min</ForeName>
+<AffiliationInfo><Affiliation>Seoul National University, Seoul, Korea.
+Electronic address: min.lee@snu.ac.kr.</Affiliation></AffiliationInfo></Author>
+<Author><LastName>Kim</LastName><AffiliationInfo><Affiliation>kim@example.kr</Affiliation>
+</AffiliationInfo></Author></AuthorList></Article></MedlineCitation></PubmedArticle>
+</PubmedArticleSet>"""
+
+    (paper,) = parse_articles(xml, condition="pcos", tiers={}, weights=WEIGHTS).papers
+
+    assert [a.affiliation for a in paper.authors] == [
+        "Seoul National University, Seoul, Korea.",
+        None,
+    ]
 
 
 def test_mesh_major_from_descriptor_or_qualifier(papers: dict[str, Paper]) -> None:

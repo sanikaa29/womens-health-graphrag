@@ -20,6 +20,14 @@ PUBLICATION_SUBTYPES = {
 }
 UNASSIGNED_CATEGORY = "UNASSIGNED"
 YEAR = re.compile(r"\b(\d{4})\b")
+EMAIL = re.compile(
+    r"(?:\b(?:electronic address|e-?mail(?: address)?)\s*:\s*)?"
+    r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+",
+    re.IGNORECASE,
+)
+SPACE_BEFORE_PUNCTUATION = re.compile(r"\s+([.,;:])")
+REPEATED_PUNCTUATION = re.compile(r"([.,;:])(?:\s*[.,;:])+")
+EMPTY_PARENTHESES = re.compile(r"\(\s*\)")
 
 _PARSER = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
 
@@ -73,6 +81,18 @@ def clean_text(element: etree._Element | None) -> str:
 
 def _optional_text(element: etree._Element | None) -> str | None:
     return clean_text(element) or None
+
+
+def strip_emails(text: str) -> str | None:
+    """Remove email addresses, and labels such as "Electronic address:", from text."""
+    cleaned = EMAIL.sub("", text)
+    if cleaned == text:
+        return text or None
+    cleaned = EMPTY_PARENTHESES.sub("", cleaned)
+    cleaned = SPACE_BEFORE_PUNCTUATION.sub(r"\1", cleaned)
+    cleaned = REPEATED_PUNCTUATION.sub(r"\1", cleaned)
+    cleaned = " ".join(cleaned.split()).strip(" ,;:")
+    return cleaned or None
 
 
 def classify_study_type(
@@ -134,7 +154,7 @@ def _parse_authors(article: etree._Element) -> list[Author]:
             given = clean_text(node.find("ForeName")) or clean_text(node.find("Initials"))
             name = f"{given} {clean_text(node.find('LastName'))}".strip()
         if name:
-            affiliation = _optional_text(node.find("AffiliationInfo/Affiliation"))
+            affiliation = strip_emails(clean_text(node.find("AffiliationInfo/Affiliation")))
             authors.append(Author(name=name, affiliation=affiliation))
     return authors
 
