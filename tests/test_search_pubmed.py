@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,8 @@ from ingestion import s01_search_pubmed as s01
 from ingestion.ncbi import MAX_ESEARCH_RESULTS, NcbiClient
 
 API_KEY = "ncbi-secret-key-123"
-CONDITION_QUERY = '"polycystic ovary syndrome"[MeSH]'
+CONDITION_QUERY = '"polycystic ovary syndrome"[MeSH] AND 2015:2026[dp]'
+YEARS = list(range(2026, 2014, -1))
 BASE = s01.build_base_query(CONDITION_QUERY)
 TIERS = s01.build_tier_queries(BASE)
 YEAR_RANGE = re.compile(r"^\((?P<query>.*)\) AND \((?P<first>\d{4}):(?P<last>\d{4})\[dp\]\)$")
@@ -101,7 +103,7 @@ def test_tiers_in_order_with_duplicates_kept_in_highest_tier() -> None:
         }
     )
 
-    counts, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=10)
+    counts, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=10, years=YEARS)
 
     assert counts == {1: 2, 2: 2, 3: 3}
     assert [(s.pmid, s.tier) for s in selected] == [
@@ -122,7 +124,7 @@ def test_caps_at_max_papers_filling_from_tier_three() -> None:
         }
     )
 
-    counts, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=4)
+    counts, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=4, years=YEARS)
 
     assert [s.pmid for s in selected] == ["a", "b", "c", "d"]
     assert counts[3] == 4
@@ -137,7 +139,7 @@ def test_cap_reached_early_skips_later_tier_pages() -> None:
         }
     )
 
-    counts, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=2)
+    counts, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=2, years=YEARS)
 
     assert [(s.pmid, s.tier) for s in selected] == [("a", 1), ("b", 1)]
     assert counts == {1: 3, 2: 1, 3: 1}
@@ -149,7 +151,7 @@ def test_pages_through_large_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s01, "PAGE_SIZE", 2)
     pubmed = FakePubMed({TIERS[1]: records("a", "b", "c", "d", "e")})
 
-    _, selected = s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=10)
+    _, selected = s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=10, years=YEARS)
 
     assert [s.pmid for s in selected] == ["a", "b", "c", "d", "e"]
     assert [int(r["retstart"]) for r in pubmed.page_requests(TIERS[1])] == [0, 2, 4]
@@ -158,7 +160,7 @@ def test_pages_through_large_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_requests_sort_newest_first() -> None:
     pubmed = FakePubMed({TIERS[1]: records("a")})
 
-    s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=1)
+    s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=1, years=YEARS)
 
     assert {r["sort"] for r in pubmed.requests} == {"pub_date"}
 
@@ -174,28 +176,119 @@ def test_splits_by_year_when_tier_exceeds_limit() -> None:
     papers = by_year(1000, range(2015, 2027))
     pubmed = FakePubMed({TIERS[1]: papers})
 
-    counts, selected = s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=20_000)
+    counts, selected = s01.select_pmids(
+        make_client(pubmed), {1: TIERS[1]}, max_papers=20_000, years=YEARS
+    )
 
     assert counts[1] == 12_000 > MAX_ESEARCH_RESULTS
     assert [s.pmid for s in selected] == [pmid for pmid, _ in papers]
     assert all("[dp]" in r["term"] for r in pubmed.requests[1:])
 
 
-def test_year_split_respects_cap_newest_first() -> None:
-    papers = by_year(1000, range(2015, 2027))
-    pubmed = FakePubMed({TIERS[3]: papers})
-
-    _, selected = s01.select_pmids(make_client(pubmed), {3: TIERS[3]}, max_papers=1500)
-
-    assert len(selected) == 1500
-    assert {s.pmid.split("-")[0] for s in selected} == {"2026", "2025"}
-
-
 def test_single_year_over_limit_raises() -> None:
     pubmed = FakePubMed({TIERS[1]: by_year(MAX_ESEARCH_RESULTS + 1, range(2024, 2025))})
 
     with pytest.raises(s01.SearchError, match="2024 alone has 10,000 hits"):
-        s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=20_000)
+        s01.select_pmids(make_client(pubmed), {1: TIERS[1]}, max_papers=20_000, years=YEARS)
+
+
+# Balancing tier 3 across years
+
+
+def test_query_years_newest_first() -> None:
+    assert s01.query_years('"pcos"[MeSH] AND 2015:2026[dp] AND english[la]') == YEARS
+    assert s01.query_years("x AND 2024 : 2022[dp]") == [2024, 2023, 2022]
+
+
+@pytest.mark.parametrize("query", ['"pcos"[MeSH]', "x AND 2015:2020[dp] OR 2022:2024[dp]"])
+def test_query_years_requires_one_range(query: str) -> None:
+    with pytest.raises(s01.SearchError, match="exactly one publication date range"):
+        s01.query_years(query)
+
+
+@pytest.mark.parametrize(
+    ("slots", "capacities", "expected"),
+    [
+        (9, {2026: 10, 2025: 10, 2024: 10}, {2026: 3, 2025: 3, 2024: 3}),
+        (10, {2026: 10, 2025: 10, 2024: 10}, {2026: 4, 2025: 3, 2024: 3}),
+        (11, {2026: 10, 2025: 10, 2024: 10}, {2026: 4, 2025: 4, 2024: 3}),
+        (30, {2026: 50, 2025: 2, 2024: 50}, {2026: 14, 2025: 2, 2024: 14}),
+        (12, {2026: 50, 2025: 1, 2024: 2, 2023: 50}, {2026: 5, 2025: 1, 2024: 2, 2023: 4}),
+        (100, {2026: 5, 2025: 7}, {2026: 5, 2025: 7}),
+        (0, {2026: 5}, {2026: 0}),
+        (5, {2026: 0, 2025: 0}, {2026: 0, 2025: 0}),
+    ],
+)
+def test_allocate_slots(slots: int, capacities: dict[int, int], expected: dict[int, int]) -> None:
+    assert s01.allocate_slots(slots, capacities) == expected
+
+
+def test_tier_three_is_balanced_across_years() -> None:
+    pubmed = FakePubMed({TIERS[3]: by_year(50, range(2024, 2027))})
+
+    _, selected = s01.select_pmids(make_client(pubmed), {3: TIERS[3]}, max_papers=30, years=YEARS)
+
+    years = [s.pmid.split("-")[0] for s in selected]
+    assert years == ["2026"] * 10 + ["2025"] * 10 + ["2024"] * 10
+    assert [s.pmid for s in selected[:3]] == ["2026-0", "2026-1", "2026-2"]
+
+
+def test_short_years_pass_leftover_slots_to_others() -> None:
+    papers = by_year(100, range(2025, 2027)) + by_year(2, range(2024, 2025))
+    pubmed = FakePubMed({TIERS[3]: papers})
+
+    _, selected = s01.select_pmids(make_client(pubmed), {3: TIERS[3]}, max_papers=30, years=YEARS)
+
+    counts = Counter(s.pmid.split("-")[0] for s in selected)
+    assert counts == {"2026": 14, "2025": 14, "2024": 2}
+
+
+def test_balancing_refills_slots_lost_to_duplicates() -> None:
+    papers = [("dup", 2026), ("dup", 2025), *by_year(10, range(2025, 2027))]
+    pubmed = FakePubMed({TIERS[3]: papers})
+
+    _, selected = s01.select_pmids(make_client(pubmed), {3: TIERS[3]}, max_papers=6, years=YEARS)
+
+    pmids = [s.pmid for s in selected]
+    assert len(pmids) == len(set(pmids)) == 6
+    assert pmids.count("dup") == 1
+
+
+def test_balancing_skips_papers_from_higher_tiers() -> None:
+    pubmed = FakePubMed(
+        {
+            TIERS[1]: [("a", 2026)],
+            TIERS[3]: [("a", 2026), ("b", 2026), ("c", 2025)],
+        }
+    )
+
+    _, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=3, years=YEARS)
+
+    assert [(s.pmid, s.tier) for s in selected] == [("a", 1), ("b", 3), ("c", 3)]
+
+
+def test_tiers_one_and_two_stay_complete_and_unbalanced() -> None:
+    pubmed = FakePubMed(
+        {
+            TIERS[1]: by_year(5, range(2026, 2027)),
+            TIERS[2]: by_year(4, range(2015, 2016)),
+            TIERS[3]: by_year(10, range(2015, 2027)),
+        }
+    )
+
+    _, selected = s01.select_pmids(make_client(pubmed), TIERS, max_papers=21, years=YEARS)
+
+    assert Counter(s.tier for s in selected) == {1: 5, 2: 4, 3: 12}
+    tier3_years = Counter(s.pmid.split("-")[0] for s in selected if s.tier == 3)
+    assert set(tier3_years.values()) == {1}
+
+
+def test_balancing_takes_everything_when_slots_exceed_hits() -> None:
+    pubmed = FakePubMed({TIERS[3]: by_year(2, range(2025, 2027))})
+
+    _, selected = s01.select_pmids(make_client(pubmed), {3: TIERS[3]}, max_papers=100, years=YEARS)
+
+    assert len(selected) == 4
 
 
 # Command line
@@ -258,7 +351,7 @@ def test_main_writes_output(
     assert "retrieved_at" in data
     output = capsys.readouterr().out
     assert "Saved 3 PMIDs" in output
-    assert "Other research, newest first" in output
+    assert "Other research, balanced by year" in output
 
 
 def test_existing_output_is_reused_without_network(

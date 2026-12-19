@@ -1,7 +1,8 @@
 import argparse
 import logging
+import re
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -19,6 +20,8 @@ OUTPUT_FILENAME = "pmids.json"
 SORT = "pub_date"
 PAGE_SIZE = 5000
 EARLIEST_YEAR = 1800
+BALANCED_TIER = 3
+DATE_RANGE = re.compile(r"(\d{4})\s*:\s*(\d{4})\s*\[dp\]")
 
 SYSTEMATIC_FILTER = "(meta-analysis[pt] OR systematic review[pt])"
 RCT_FILTER = "randomized controlled trial[pt]"
@@ -28,7 +31,7 @@ NON_RESEARCH_FILTER = (
 TIER_LABELS = {
     1: "Meta-analyses and systematic reviews",
     2: "Randomized controlled trials",
-    3: "Other research, newest first",
+    3: "Other research, balanced by year",
 }
 
 
@@ -104,8 +107,80 @@ def iter_pmids(client: NcbiClient, query: str, count: int) -> Iterator[str]:
         yield from _iter_year_ranges(client, query, EARLIEST_YEAR, datetime.now(UTC).year)
 
 
+def query_years(condition_query: str) -> list[int]:
+    """Publication years of the query's [dp] range, newest first."""
+    ranges = DATE_RANGE.findall(condition_query)
+    if len(ranges) != 1:
+        raise SearchError(
+            "balancing tier 3 needs exactly one publication date range such as "
+            "2015:2026[dp] in the condition query"
+        )
+    first, last = sorted(int(year) for year in ranges[0])
+    return list(range(last, first - 1, -1))
+
+
+def allocate_slots(slots: int, capacities: Mapping[int, int]) -> dict[int, int]:
+    """Split slots evenly across years, capped by each year's capacity.
+
+    Years that cannot fill their share pass the leftover to the others. When slots
+    do not divide evenly, the first years in the mapping (the newest) get one more.
+    """
+    allocation = dict.fromkeys(capacities, 0)
+    remaining = slots
+    open_years = [year for year, capacity in capacities.items() if capacity > 0]
+    while remaining > 0 and open_years:
+        share, extra = divmod(remaining, len(open_years))
+        for index, year in enumerate(open_years):
+            room = capacities[year] - allocation[year]
+            allocation[year] += min(share + (1 if index < extra else 0), room)
+        remaining = slots - sum(allocation.values())
+        open_years = [year for year in open_years if allocation[year] < capacities[year]]
+    return allocation
+
+
+def select_balanced(
+    client: NcbiClient, query: str, slots: int, years: Sequence[int], seen: set[str]
+) -> list[str]:
+    """Fill slots evenly across years, newest first within each year.
+
+    A PMID already seen does not use a slot, so allocation repeats with the remaining
+    slots until they are filled or every year is exhausted.
+    """
+    year_queries = {year: f"({query}) AND ({year}:{year}[dp])" for year in years}
+    remaining_hits = {year: count_hits(client, q) for year, q in year_queries.items()}
+    streams = {
+        year: iter_pmids(client, q, remaining_hits[year]) for year, q in year_queries.items()
+    }
+    taken: dict[int, list[str]] = {year: [] for year in years}
+
+    while (open_slots := slots - sum(len(pmids) for pmids in taken.values())) > 0:
+        allocation = allocate_slots(open_slots, remaining_hits)
+        if not any(allocation.values()):
+            break
+        for year in years:
+            needed = allocation[year]
+            while needed > 0:
+                pmid = next(streams[year], None)
+                if pmid is None:
+                    remaining_hits[year] = 0
+                    break
+                remaining_hits[year] -= 1
+                if pmid in seen:
+                    continue
+                seen.add(pmid)
+                taken[year].append(pmid)
+                needed -= 1
+
+    for year in years:
+        logger.info("tier %d, %d: %d selected", BALANCED_TIER, year, len(taken[year]))
+    return [pmid for year in years for pmid in taken[year]]
+
+
 def select_pmids(
-    client: NcbiClient, tier_queries: dict[int, str], max_papers: int
+    client: NcbiClient,
+    tier_queries: dict[int, str],
+    max_papers: int,
+    years: Sequence[int],
 ) -> tuple[dict[int, int], list[SelectedPmid]]:
     tier_counts: dict[int, int] = {}
     selected: list[SelectedPmid] = []
@@ -115,6 +190,11 @@ def select_pmids(
         tier_counts[tier] = count_hits(client, query)
         logger.info("tier %d: %s hits", tier, f"{tier_counts[tier]:,}")
         if len(selected) >= max_papers:
+            continue
+        if tier == BALANCED_TIER:
+            slots = max_papers - len(selected)
+            for pmid in select_balanced(client, query, slots, years, seen):
+                selected.append(SelectedPmid(pmid=pmid, tier=tier))
             continue
         # Tiers run in priority order, so a PMID already seen keeps its higher tier.
         for pmid in iter_pmids(client, query, tier_counts[tier]):
@@ -132,7 +212,10 @@ def run_search(client: NcbiClient, key: str, condition: Condition) -> SearchResu
     base_query = build_base_query(condition.query)
     total_hits = count_hits(client, base_query)
     tier_counts, selected = select_pmids(
-        client, build_tier_queries(base_query), condition.max_papers
+        client,
+        build_tier_queries(base_query),
+        condition.max_papers,
+        years=query_years(condition.query),
     )
     selected_counts = {tier: 0 for tier in tier_counts}
     for item in selected:
