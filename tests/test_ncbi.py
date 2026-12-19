@@ -440,3 +440,33 @@ def test_efetch_refresh_bypasses_cache(tmp_path: Path) -> None:
 
     assert xml == ARTICLE_SET
     assert next(tmp_path.rglob("*.xml")).read_bytes() == ARTICLE_SET
+
+
+# Offline mode
+
+
+def test_offline_serves_cached_responses(tmp_path: Path) -> None:
+    make_client(FakeSession(RawResponse(200, ARTICLE_SET)), cache_dir=tmp_path).efetch(["1"])
+    session = FakeSession()
+
+    xml = make_client(session, cache_dir=tmp_path, offline=True).efetch(["1"])
+
+    assert xml == ARTICLE_SET
+    assert session.calls == []
+
+
+def test_offline_cache_miss_raises_without_request(tmp_path: Path) -> None:
+    session = FakeSession()
+
+    with pytest.raises(NcbiError, match="not in the cache"):
+        make_client(session, cache_dir=tmp_path, offline=True).efetch(["1"])
+
+    assert session.calls == []
+
+
+def test_offline_works_without_credentials(tmp_path: Path) -> None:
+    make_client(FakeSession(RawResponse(200, ARTICLE_SET)), cache_dir=tmp_path).efetch(["1"])
+
+    client = NcbiClient(None, "", cache_dir=tmp_path, offline=True)
+
+    assert client.efetch(["1"]) == ARTICLE_SET

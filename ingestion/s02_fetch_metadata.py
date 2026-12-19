@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from tqdm import tqdm
 
 from backend.config import PROJECT_ROOT, get_settings, load_evidence_weights
-from ingestion.ncbi import MAX_EFETCH_IDS, NcbiClient
+from ingestion.ncbi import MAX_EFETCH_IDS, NcbiClient, NcbiError
 from ingestion.pubmed_parser import OTHER_STUDY_TYPE, Paper, parse_articles
 from ingestion.s01_search_pubmed import SearchResult, display_path, read_result
 
@@ -170,11 +170,22 @@ def build_client(api_key: str, email: str, refresh: bool) -> NcbiClient:
     return NcbiClient(api_key, email, cache_dir=CACHE_DIR, refresh=refresh)
 
 
+def build_offline_client() -> NcbiClient:
+    # Cache keys never include credentials, so cached responses work without them.
+    return NcbiClient(None, "", cache_dir=CACHE_DIR, offline=True)
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fetch and parse PubMed metadata.")
     parser.add_argument("--condition", required=True, help="key in config/conditions.yaml")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--force", action="store_true", help="fetch again even if papers.jsonl exists"
+    )
+    mode.add_argument(
+        "--reparse",
+        action="store_true",
+        help="rebuild papers.jsonl from cached XML without network calls",
     )
     return parser.parse_args(argv)
 
@@ -194,6 +205,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     weights = load_evidence_weights()
 
     papers_path = directory / PAPERS_FILENAME
+    if args.reparse:
+        try:
+            with build_offline_client() as client:
+                outcome = fetch_papers(client, search, weights)
+        except NcbiError:
+            raise SystemExit(
+                "a batch is not in the cache: run without --reparse to download it"
+            ) from None
+        write_outcome(outcome, directory)
+        print(format_summary(outcome, weights))
+        print(f"Rebuilt {len(outcome.papers):,} papers from cache: {display_path(papers_path)}")
+        return 0
+
     if papers_path.exists() and not args.force:
         print(f"Using existing {display_path(papers_path)} (pass --force to fetch again)")
         print(format_summary(load_outcome(directory, search), weights))

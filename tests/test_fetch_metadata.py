@@ -307,6 +307,53 @@ def test_force_fetches_again(workspace: Path, monkeypatch: pytest.MonkeyPatch) -
     assert [p["pmid"] for p in papers] == ["2", "3", "4", "5"]
 
 
+def forbid_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_network(*_: Any, **__: Any) -> Any:
+        raise AssertionError("network used")
+
+    monkeypatch.setattr(s02, "build_client", no_network)
+    monkeypatch.setattr(s02, "get_settings", no_network)
+    monkeypatch.setattr("requests.Session.post", no_network)
+
+
+def test_reparse_rebuilds_from_cache_without_network(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_session(monkeypatch, FakeEfetch(no_abstract={"2"}))
+    s02.main(["--condition", "pcos"])
+    papers_path = workspace / "raw" / "pcos" / "papers.jsonl"
+    before = papers_path.read_text()
+    papers_path.write_text("stale\n")
+    capsys.readouterr()
+    forbid_network(monkeypatch)
+
+    assert s02.main(["--condition", "pcos", "--reparse"]) == 0
+
+    assert papers_path.read_text() == before
+    assert read_lines(workspace / "raw" / "pcos" / "excluded.jsonl") == [
+        {"pmid": "2", "tier": 1, "reason": "no_abstract"}
+    ]
+    assert "Rebuilt 4 papers from cache" in capsys.readouterr().out
+
+
+def test_reparse_fails_cleanly_when_a_batch_is_not_cached(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    forbid_network(monkeypatch)
+
+    with pytest.raises(SystemExit, match="run without --reparse to download it"):
+        s02.main(["--condition", "pcos", "--reparse"])
+
+    assert not (workspace / "raw" / "pcos" / "papers.jsonl").exists()
+
+
+def test_force_and_reparse_are_exclusive(workspace: Path) -> None:
+    with pytest.raises(SystemExit) as info:
+        s02.main(["--condition", "pcos", "--force", "--reparse"])
+
+    assert info.value.code == 2
+
+
 def test_missing_pmids_file(workspace: Path) -> None:
     with pytest.raises(SystemExit, match=re.escape("run python -m ingestion.s01_search_pubmed")):
         s02.main(["--condition", "endo"])

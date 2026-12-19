@@ -66,6 +66,7 @@ class NcbiClient:
         *,
         cache_dir: Path | None = None,
         refresh: bool = False,
+        offline: bool = False,
         session: requests.Session | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
@@ -76,6 +77,7 @@ class NcbiClient:
         self._email = email
         self._cache_dir = cache_dir
         self._refresh = refresh
+        self._offline = offline
         self._session = session or requests.Session()
         self._timeout = timeout
         rate = REQUESTS_PER_SECOND_WITH_KEY if api_key else REQUESTS_PER_SECOND_WITHOUT_KEY
@@ -158,6 +160,8 @@ class NcbiClient:
         cache_path = self._cache_path(endpoint, params, suffix)
         if cache_path is not None and not self._refresh and cache_path.exists():
             return decode(cache_path.read_bytes())
+        if self._offline:
+            raise NcbiError(f"{endpoint}: response not in the cache and offline mode is on")
 
         content = self._retrying(self._post, endpoint, params)
         # Decoding first means error responses are never cached.
