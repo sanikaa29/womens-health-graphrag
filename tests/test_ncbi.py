@@ -23,6 +23,7 @@ class FakeResponse:
     def __init__(self, status_code: int = 200, payload: Any = None) -> None:
         self.status_code = status_code
         self._payload = payload
+        self.content = b"" if payload is None else json.dumps(payload).encode()
 
     def json(self) -> Any:
         if self._payload is None:

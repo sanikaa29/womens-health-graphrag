@@ -21,6 +21,7 @@ class FakeResponse:
     def __init__(self, payload: dict[str, Any]) -> None:
         self.status_code = 200
         self._payload = payload
+        self.content = json.dumps(payload).encode()
 
     def json(self) -> dict[str, Any]:
         return self._payload

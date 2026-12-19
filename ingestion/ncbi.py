@@ -1,10 +1,11 @@
 import hashlib
 import json
 import logging
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Self
+from typing import Self
 
 import requests
 from tenacity import (
@@ -20,10 +21,13 @@ logger = logging.getLogger(__name__)
 EUTILS_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 TOOL_NAME = "womens-health-graphrag"
 MAX_ESEARCH_RESULTS = 9999
+MAX_EFETCH_IDS = 200
 REQUESTS_PER_SECOND_WITH_KEY = 10
 REQUESTS_PER_SECOND_WITHOUT_KEY = 3
 DEFAULT_TIMEOUT_S = 30
 DEFAULT_MAX_ATTEMPTS = 5
+
+EFETCH_ERROR = re.compile(rb"<ERROR>(.*?)</ERROR>", re.DOTALL)
 
 
 class NcbiError(Exception):
@@ -116,35 +120,64 @@ class NcbiClient:
         if sort:
             params["sort"] = sort
 
-        result = self._call("esearch", params).get("esearchresult")
+        return self._call("esearch", params, ".json", self._decode_esearch)
+
+    def efetch(self, pmids: Sequence[str]) -> bytes:
+        """Return the PubmedArticleSet XML for up to 200 PMIDs."""
+        if not 1 <= len(pmids) <= MAX_EFETCH_IDS:
+            raise ValueError(f"efetch takes 1 to {MAX_EFETCH_IDS} PMIDs, got {len(pmids)}")
+        params: dict[str, str | int] = {"db": "pubmed", "id": ",".join(pmids), "retmode": "xml"}
+        return self._call("efetch", params, ".xml", self._decode_efetch)
+
+    def _decode_esearch(self, content: bytes) -> tuple[int, list[str]]:
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            raise NcbiError("esearch: response is not JSON") from None
+        result = payload.get("esearchresult") if isinstance(payload, dict) else None
         if not isinstance(result, dict):
             raise NcbiError("esearch: response has no esearchresult")
         if "ERROR" in result:
             raise NcbiError(f"esearch rejected the query: {self._redact(str(result['ERROR']))}")
         return int(result["count"]), [str(pmid) for pmid in result.get("idlist", [])]
 
-    def _call(self, endpoint: str, params: dict[str, str | int]) -> dict[str, Any]:
-        cache_path = self._cache_path(endpoint, params)
-        if cache_path is not None and not self._refresh and cache_path.exists():
-            return json.loads(cache_path.read_text(encoding="utf-8"))
+    def _decode_efetch(self, content: bytes) -> bytes:
+        # E-utilities can answer HTTP 200 with an error document instead of articles.
+        if match := EFETCH_ERROR.search(content[:2000]):
+            message = match.group(1).decode("utf-8", errors="replace").strip()
+            raise NcbiError(f"efetch returned an error: {self._redact(message)}")
+        return content
 
-        payload = self._retrying(self._post, endpoint, params)
+    def _call[T](
+        self,
+        endpoint: str,
+        params: dict[str, str | int],
+        suffix: str,
+        decode: Callable[[bytes], T],
+    ) -> T:
+        cache_path = self._cache_path(endpoint, params, suffix)
+        if cache_path is not None and not self._refresh and cache_path.exists():
+            return decode(cache_path.read_bytes())
+
+        content = self._retrying(self._post, endpoint, params)
+        # Decoding first means error responses are never cached.
+        decoded = decode(content)
 
         if cache_path is not None:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = cache_path.with_suffix(".tmp")
-            tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+            tmp_path.write_bytes(content)
             tmp_path.replace(cache_path)
-        return payload
+        return decoded
 
-    def _cache_path(self, endpoint: str, params: dict[str, str | int]) -> Path | None:
+    def _cache_path(self, endpoint: str, params: dict[str, str | int], suffix: str) -> Path | None:
         if self._cache_dir is None:
             return None
         # Credentials are added after this point, so they never reach the cache key.
         digest = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
-        return self._cache_dir / endpoint / f"{digest}.json"
+        return self._cache_dir / endpoint / f"{digest}{suffix}"
 
-    def _post(self, endpoint: str, params: dict[str, str | int]) -> dict[str, Any]:
+    def _post(self, endpoint: str, params: dict[str, str | int]) -> bytes:
         # POST keeps the API key in the request body, out of every URL. Errors are
         # raised "from None" so tracebacks never carry the underlying request.
         data: dict[str, str | int] = {**params, "tool": TOOL_NAME, "email": self._email}
@@ -170,13 +203,7 @@ class NcbiClient:
             raise TransientNcbiError(f"{endpoint}: HTTP {status}")
         if status >= 400:
             raise NcbiError(f"{endpoint}: HTTP {status}{self._error_detail(response)}")
-        try:
-            payload = response.json()
-        except ValueError:
-            raise NcbiError(f"{endpoint}: response is not JSON") from None
-        if not isinstance(payload, dict):
-            raise NcbiError(f"{endpoint}: unexpected response shape")
-        return payload
+        return response.content
 
     def _error_detail(self, response: requests.Response) -> str:
         try:
