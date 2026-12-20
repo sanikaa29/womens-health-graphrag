@@ -18,6 +18,7 @@ ENV_KEYS = (
     "QUERY_ENCODER_MODEL",
     "EMBEDDING_DEVICE",
     "EMBEDDING_BATCH_SIZE",
+    "RERANKER_MODEL",
     "NEO4J_URI",
     "NEO4J_USER",
     "NEO4J_PASSWORD",
@@ -49,6 +50,7 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
                 "QUERY_ENCODER_MODEL=test/query-encoder",
                 "EMBEDDING_DEVICE=cpu",
                 "EMBEDDING_BATCH_SIZE=8",
+                "RERANKER_MODEL=test/cross",
                 "NEO4J_URI=bolt://neo4j.test:7687",
                 "NEO4J_USER=tester",
                 "NEO4J_PASSWORD=secret",
@@ -73,6 +75,7 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
     assert settings.query_encoder_model == "test/query-encoder"
     assert settings.embedding_device == "cpu"
     assert settings.embedding_batch_size == 8
+    assert settings.reranker_model == "test/cross"
     assert settings.neo4j_uri == "bolt://neo4j.test:7687"
     assert settings.neo4j_user == "tester"
     assert settings.neo4j_password is not None
@@ -90,6 +93,7 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
     assert settings.query_encoder_model == "ncbi/MedCPT-Query-Encoder"
     assert settings.embedding_device == "auto"
     assert settings.embedding_batch_size == 32
+    assert settings.reranker_model == "ncbi/MedCPT-Cross-Encoder"
     assert settings.neo4j_uri == "bolt://localhost:7687"
     assert settings.ollama_model == "qwen3:8b"
     assert settings.gemini_model == "gemini-3.5-flash-lite"

@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     query_encoder_model: str = "ncbi/MedCPT-Query-Encoder"
     embedding_device: Literal["auto", "mps", "cpu"] = "auto"
     embedding_batch_size: int = Field(default=32, gt=0)
+    reranker_model: str = "ncbi/MedCPT-Cross-Encoder"
 
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
