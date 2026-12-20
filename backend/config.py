@@ -46,6 +46,13 @@ class Settings(BaseSettings):
     google_api_key: SecretStr | None = None
     gemini_model: str | None = "gemini-3.5-flash-lite"
 
+    answer_llm_provider: Literal["gemini", "ollama"] = "gemini"
+    answer_prompt_version: str = "v1"
+    llm_connect_timeout: float = Field(default=5.0, gt=0)
+    llm_read_timeout: float = Field(default=60.0, gt=0)
+    llm_input_price_per_m: float = Field(default=0.0, ge=0)
+    llm_output_price_per_m: float = Field(default=0.0, ge=0)
+
     langsmith_api_key: SecretStr | None = None
     langsmith_tracing: bool = False
 

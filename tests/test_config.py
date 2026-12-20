@@ -30,6 +30,12 @@ ENV_KEYS = (
     "OLLAMA_MODEL",
     "GOOGLE_API_KEY",
     "GEMINI_MODEL",
+    "ANSWER_LLM_PROVIDER",
+    "ANSWER_PROMPT_VERSION",
+    "LLM_CONNECT_TIMEOUT",
+    "LLM_READ_TIMEOUT",
+    "LLM_INPUT_PRICE_PER_M",
+    "LLM_OUTPUT_PRICE_PER_M",
     "LANGSMITH_API_KEY",
     "LANGSMITH_TRACING",
 )
@@ -176,3 +182,49 @@ def test_evidence_weights_require_default(tmp_path: Path) -> None:
 def test_pinecone_timeouts_must_be_positive(clean_env: None, key: str) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{key: 0})
+
+
+def test_answer_settings_from_env_file(tmp_path: Path, clean_env: None) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "\n".join(
+            [
+                "ANSWER_LLM_PROVIDER=ollama",
+                "ANSWER_PROMPT_VERSION=v2",
+                "LLM_CONNECT_TIMEOUT=2",
+                "LLM_READ_TIMEOUT=90",
+                "LLM_INPUT_PRICE_PER_M=0.1",
+                "LLM_OUTPUT_PRICE_PER_M=0.4",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.answer_llm_provider == "ollama"
+    assert settings.answer_prompt_version == "v2"
+    assert (settings.llm_connect_timeout, settings.llm_read_timeout) == (2.0, 90.0)
+    assert (settings.llm_input_price_per_m, settings.llm_output_price_per_m) == (0.1, 0.4)
+
+
+def test_answer_settings_defaults(clean_env: None) -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.answer_llm_provider == "gemini"
+    assert settings.answer_prompt_version == "v1"
+    assert (settings.llm_connect_timeout, settings.llm_read_timeout) == (5.0, 60.0)
+    assert (settings.llm_input_price_per_m, settings.llm_output_price_per_m) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("answer_llm_provider", "openai"),
+        ("llm_read_timeout", 0),
+        ("llm_input_price_per_m", -1),
+    ],
+)
+def test_answer_settings_are_validated(clean_env: None, key: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{key: value})
