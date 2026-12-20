@@ -84,3 +84,10 @@ def test_entity_name_counts_as_a_mention() -> None:
 
     assert result is not None
     assert result.identifier == "C"
+
+
+def test_match_returns_the_entity_with_its_type() -> None:
+    entity = EntityLinker(list(DEFAULT_ENTITIES)).match("insulin resistance")
+
+    assert entity is not None
+    assert (entity.type, entity.identifier) == ("Disease", "MESH:D007333")

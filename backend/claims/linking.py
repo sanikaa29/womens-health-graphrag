@@ -33,11 +33,16 @@ class EntityLinker:
                 pattern = re.compile(rf"(?<!\w){re.escape(mention)}(?!\w)", re.IGNORECASE)
                 self._candidates.append(_Candidate(pattern, len(mention), entity))
 
-    def link(self, text: str | None) -> EntityLink | None:
+    def match(self, text: str | None) -> StoredEntity | None:
         if not text:
             return None
         matches = [c for c in self._candidates if c.pattern.search(text)]
         if not matches:
             return None
-        best = max(matches, key=lambda c: (c.length, c.entity.count, c.entity.identifier))
-        return EntityLink(identifier=best.entity.identifier, concept_name=best.entity.concept_name)
+        return max(matches, key=lambda c: (c.length, c.entity.count, c.entity.identifier)).entity
+
+    def link(self, text: str | None) -> EntityLink | None:
+        entity = self.match(text)
+        if entity is None:
+            return None
+        return EntityLink(identifier=entity.identifier, concept_name=entity.concept_name)
