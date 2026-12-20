@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 
+from backend.retrieval.records import Sentence, StoredEntity, StoredPaper
 from ingestion.pubmed_parser import AbstractSection, Author, MeshHeading, Paper
 
 
@@ -35,4 +36,67 @@ def make_paper(
         evidence_weight=0.8,
         tier=2,
         condition="pcos",
+    )
+
+
+def make_stored_paper(
+    pmid: str = "1001", *, title: str = "Metformin in PCOS", study_type: str = "RCT"
+) -> StoredPaper:
+    return StoredPaper(
+        pmid=pmid,
+        title=title,
+        abstract="",
+        year=2024,
+        journal="Journal of Testing",
+        doi=None,
+        pmcid=None,
+        language="eng",
+        authors=[],
+        mesh=[],
+        pub_types=[],
+        study_type=study_type,
+        evidence_weight=0.8,
+        tier=2,
+        condition="pcos",
+    )
+
+
+def make_sentences(pmid: str, items: Sequence[tuple[str | None, str]]) -> list[Sentence]:
+    """Sentences from (section label, text) pairs, numbered in order."""
+    sentences: list[Sentence] = []
+    offset = 0
+    for position, (section, text) in enumerate(items):
+        sentences.append(
+            Sentence(
+                sentence_id=f"{pmid}:s{position}",
+                pmid=pmid,
+                section=section,
+                position=position,
+                start_char=offset,
+                end_char=offset + len(text),
+                text=text,
+            )
+        )
+        offset += len(text) + 1
+    return sentences
+
+
+def make_entity(
+    identifier: str,
+    mentions: Sequence[str],
+    *,
+    pmid: str = "1001",
+    type: str = "Chemical",
+    concept_name: str | None = None,
+    count: int = 1,
+) -> StoredEntity:
+    return StoredEntity(
+        pmid=pmid,
+        identifier=identifier,
+        type=type,
+        name=mentions[0],
+        concept_name=concept_name,
+        mentions=list(mentions),
+        count=count,
+        in_title=False,
     )
