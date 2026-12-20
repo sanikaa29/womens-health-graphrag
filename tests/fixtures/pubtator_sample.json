@@ -1,0 +1,169 @@
+{
+  "PubTator3": [
+    {
+      "_id": "2001|None",
+      "id": "2001",
+      "pmid": 2001,
+      "passages": [
+        {
+          "infons": {"type": "title"},
+          "offset": 0,
+          "text": "Metformin in PCOS: a trial.",
+          "annotations": [
+            {
+              "id": "1",
+              "infons": {"identifier": "MESH:D008687", "type": "Chemical", "name": "Metformin", "valid": true},
+              "text": "Metformin",
+              "locations": [{"offset": 0, "length": 9}]
+            },
+            {
+              "id": "2",
+              "infons": {"identifier": "MESH:D011085", "type": "Disease", "name": "Polycystic Ovary Syndrome", "valid": true},
+              "text": "PCOS",
+              "locations": [{"offset": 13, "length": 4}]
+            }
+          ]
+        },
+        {
+          "infons": {"type": "abstract"},
+          "offset": 28,
+          "text": "Women with polycystic ovary syndrome took metformin. Metformin and Met lowered insulin.",
+          "annotations": [
+            {
+              "id": "3",
+              "infons": {"identifier": "9606", "type": "Species", "name": "human", "valid": true},
+              "text": "Women",
+              "locations": [{"offset": 28, "length": 5}]
+            },
+            {
+              "id": "4",
+              "infons": {"identifier": "MESH:D011085", "type": "Disease", "name": "Polycystic Ovary Syndrome", "valid": true},
+              "text": "polycystic ovary  syndrome",
+              "locations": [{"offset": 39, "length": 25}]
+            },
+            {
+              "id": "5",
+              "infons": {"identifier": "MESH:D008687", "type": "Chemical", "name": "Metformin", "valid": true},
+              "text": "metformin",
+              "locations": [{"offset": 70, "length": 9}]
+            },
+            {
+              "id": "6",
+              "infons": {"identifier": "MESH:D008687", "type": "Chemical", "name": "Metformin", "valid": true},
+              "text": "Metformin",
+              "locations": [{"offset": 81, "length": 9}]
+            },
+            {
+              "id": "7",
+              "infons": {"identifier": "MESH:D008687", "type": "Chemical", "name": "Metformin", "valid": true},
+              "text": "Met",
+              "locations": [{"offset": 95, "length": 3}]
+            },
+            {
+              "id": "8",
+              "infons": {"identifier": "3630", "type": "Gene", "name": "INS", "valid": true},
+              "text": "insulin",
+              "locations": [{"offset": 107, "length": 7}]
+            },
+            {
+              "id": "9",
+              "infons": {"identifier": "9606", "type": "Gene", "name": "hypothetical gene", "valid": true},
+              "text": "HG1",
+              "locations": [{"offset": 115, "length": 3}]
+            },
+            {
+              "id": "10",
+              "infons": {"identifier": "-", "type": "Chemical", "name": null, "valid": false},
+              "text": "d-chiro-inositol",
+              "locations": [{"offset": 120, "length": 16}]
+            },
+            {
+              "id": "11",
+              "infons": {"identifier": null, "type": "Disease", "valid": false},
+              "text": "metabolic burden",
+              "locations": [{"offset": 140, "length": 16}]
+            }
+          ]
+        }
+      ],
+      "relations": [
+        {
+          "id": "R1",
+          "infons": {
+            "score": "0.9812",
+            "role1": {"identifier": "MESH:D008687", "type": "Chemical", "name": "Metformin"},
+            "role2": {"identifier": "MESH:D011085", "type": "Disease", "name": "Polycystic Ovary Syndrome"},
+            "type": "Negative_Correlation"
+          },
+          "nodes": []
+        },
+        {
+          "id": "R2",
+          "infons": {
+            "score": "0.7",
+            "role1": {"identifier": "3630", "type": "Gene", "name": "INS"},
+            "role2": {"identifier": "MESH:D011085", "type": "Disease", "name": "Polycystic Ovary Syndrome"},
+            "type": "Association"
+          },
+          "nodes": []
+        },
+        {
+          "id": "R3",
+          "infons": {
+            "score": "0.5",
+            "role1": {"identifier": "MESH:D008687", "type": "Chemical"},
+            "role2": {"identifier": "", "type": "Disease"},
+            "type": "Association"
+          },
+          "nodes": []
+        },
+        {
+          "id": "R4",
+          "infons": {
+            "role1": "MESH:D008687",
+            "role2": "3630",
+            "type": "Drug_Interact"
+          },
+          "nodes": []
+        }
+      ]
+    },
+    {
+      "_id": "2002|None",
+      "id": "2002",
+      "pmid": 2002,
+      "passages": [
+        {"infons": {"type": "title"}, "offset": 0, "text": "A note.", "annotations": []},
+        {"infons": {"type": "abstract"}, "offset": 8, "text": "Nothing to tag here.", "annotations": []}
+      ],
+      "relations": []
+    },
+    {
+      "_id": "2003|None",
+      "id": "2003",
+      "pmid": 2003,
+      "passages": [
+        {"infons": {"type": "title"}, "offset": 0, "text": "Cell studies.", "annotations": []},
+        {
+          "infons": {"type": "abstract"},
+          "offset": 14,
+          "text": "HeLa cells showed hirsutism markers.",
+          "annotations": [
+            {
+              "id": "1",
+              "infons": {"identifier": "CVCL_0030", "type": "CellLine", "name": "HeLa", "valid": true},
+              "text": "HeLa",
+              "locations": [{"offset": 14, "length": 4}]
+            },
+            {
+              "id": "2",
+              "infons": {"identifier": "MESH:D006628", "type": "Disease", "valid": true},
+              "text": "hirsutism",
+              "locations": [{"offset": 32, "length": 9}]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
