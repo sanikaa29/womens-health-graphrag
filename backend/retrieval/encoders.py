@@ -1,4 +1,5 @@
 import logging
+import os
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
@@ -54,6 +55,9 @@ def cached_loader(loader: Callable[..., tuple[Any, Any]]) -> ModelLoader:
     """Wraps a loader so that it reads only the local cache and never contacts the Hub."""
 
     def load(model_name: str, revision: str | None) -> tuple[Any, Any]:
+        # Loading .bin weights starts a background thread that asks the Hub for a safetensors
+        # conversion, even with local_files_only; transformers skips it when this is set.
+        os.environ["DISABLE_SAFETENSORS_CONVERSION"] = "true"
         try:
             return loader(model_name, revision, local_files_only=True)
         except OSError as error:

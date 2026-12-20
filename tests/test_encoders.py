@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -365,7 +366,8 @@ def test_require_cached(monkeypatch: pytest.MonkeyPatch) -> None:
         require_cached("test/model", "def")
 
 
-def test_cached_loader_reads_only_local_files() -> None:
+def test_cached_loader_reads_only_local_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DISABLE_SAFETENSORS_CONVERSION", "false")
     calls: list[tuple[str, str | None, dict[str, Any]]] = []
 
     def loader(model_name: str, revision: str | None, **options: Any) -> tuple[Any, Any]:
@@ -374,6 +376,8 @@ def test_cached_loader_reads_only_local_files() -> None:
 
     assert cached_loader(loader)("test/model", "abc") == ("tokenizer", "model")
     assert calls == [("test/model", "abc", {"local_files_only": True})]
+    # Otherwise transformers asks the Hub for a safetensors conversion of .bin weights.
+    assert os.environ["DISABLE_SAFETENSORS_CONVERSION"] == "true"
 
 
 def test_cached_loader_explains_a_missing_model() -> None:
