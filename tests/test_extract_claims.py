@@ -1,0 +1,273 @@
+from collections import Counter
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+import ingestion.s06_extract_claims as s06
+from backend.claims.extractor import ClaimExtractor
+from backend.llm import LLMError
+from backend.prompts.loader import Prompt
+from backend.retrieval.chunk_store import STORE_FILENAME, ChunkStore, build_store
+from ingestion.s06_extract_claims import (
+    ClaimFiles,
+    choose_papers,
+    format_summary,
+    run_extraction,
+    stratified_sample,
+    summarize,
+)
+from tests.factories import make_entity, make_sentences, make_stored_paper
+from tests.fake_llm import FakeLLM, Replies, claim_item
+
+PROMPT = Prompt(name="extract_claims", version="v1", text="Extract findings.")
+PMIDS = ["1", "2", "3"]
+RESULT = "Metformin reduced insulin resistance."
+
+
+def build(path: Path) -> None:
+    types = ["RCT", "RCT", "Other"]
+    papers = [make_stored_paper(pmid, study_type=t) for pmid, t in zip(PMIDS, types, strict=True)]
+    sentences = [
+        s
+        for pmid in PMIDS
+        for s in make_sentences(pmid, [("METHODS", "Women were randomized."), ("RESULTS", RESULT)])
+    ]
+    entities = [make_entity("MESH:D008687", ["Metformin"], pmid=pmid) for pmid in PMIDS]
+    build_store(
+        path,
+        papers=papers,
+        sentences=sentences,
+        chunks=[],
+        entities=entities,
+        relations=[],
+        info={},
+    )
+
+
+@pytest.fixture
+def directory(tmp_path: Path) -> Path:
+    build(tmp_path / STORE_FILENAME)
+    return tmp_path
+
+
+@pytest.fixture
+def store(directory: Path) -> Iterator[ChunkStore]:
+    with ChunkStore(directory / STORE_FILENAME) as opened:
+        yield opened
+
+
+def good(pmid: str) -> list[dict[str, object]]:
+    return [claim_item(pmid, 1, "Metformin reduced insulin resistance")]
+
+
+def run(llm: FakeLLM, store: ChunkStore, directory: Path, pmids: list[str] = PMIDS):
+    files = ClaimFiles(directory)
+    stats = run_extraction(
+        ClaimExtractor(llm, PROMPT),
+        store,
+        files,
+        pmids,
+        model=llm.model,
+        prompt_version=PROMPT.id,
+    )
+    return stats, files
+
+
+def test_extracts_every_paper_and_writes_the_files(store: ChunkStore, directory: Path) -> None:
+    llm = FakeLLM({"1": good("1"), "2": [], "3": [*good("3"), claim_item("3", 0, "x")]})
+
+    stats, files = run(llm, store, directory)
+
+    assert (stats.processed, stats.failed, stats.skipped) == (3, 0, 0)
+    assert [c.claim_id for c in files.claims()] == ["1:c0", "3:c0"]
+    assert [(r.pmid, r.reason) for r in files.rejected()] == [("3", "sentence_not_sent")]
+    assert [(r.pmid, r.status, r.claims) for r in files.runs()] == [
+        ("1", "ok", 1),
+        ("2", "ok", 0),
+        ("3", "ok", 1),
+    ]
+
+
+def test_resume_skips_finished_papers(store: ChunkStore, directory: Path) -> None:
+    run(FakeLLM({pmid: good(pmid) for pmid in PMIDS}), store, directory)
+    again = FakeLLM({pmid: good(pmid) for pmid in PMIDS})
+
+    stats, files = run(again, store, directory)
+
+    assert again.calls == []
+    assert (stats.processed, stats.skipped) == (0, 3)
+    assert len(files.claims()) == 3
+
+
+def test_paper_without_claims_counts_as_finished(store: ChunkStore, directory: Path) -> None:
+    run(FakeLLM({pmid: [] for pmid in PMIDS}), store, directory)
+    again = FakeLLM({pmid: [] for pmid in PMIDS})
+
+    run(again, store, directory)
+
+    assert again.calls == []
+
+
+def test_another_model_or_prompt_is_not_skipped(store: ChunkStore, directory: Path) -> None:
+    run(FakeLLM({pmid: good(pmid) for pmid in PMIDS}), store, directory)
+    other = FakeLLM({pmid: good(pmid) for pmid in PMIDS}, model="other-model")
+
+    stats, _ = run(other, store, directory)
+
+    assert stats.processed == 3
+    assert len(other.calls) == 3
+
+
+def test_failed_paper_is_logged_and_retried(
+    store: ChunkStore, directory: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    llm = FakeLLM({"1": good("1"), "2": LLMError("Gemini returned HTTP 503"), "3": "not json"})
+
+    stats, files = run(llm, store, directory)
+
+    assert (stats.processed, stats.failed) == (1, 2)
+    failed = [r for r in files.runs() if r.status == "failed"]
+    assert (failed[0].pmid, failed[0].error) == ("2", "Gemini returned HTTP 503")
+    assert failed[1].error is not None and "not valid JSON" in failed[1].error
+    assert "2 failed: Gemini returned HTTP 503" in caplog.text
+
+    retry = FakeLLM({pmid: good(pmid) for pmid in PMIDS})
+    stats, files = run(retry, store, directory)
+
+    assert sorted(call["pmid"] for call in retry.calls) == ["2", "3"]
+    assert (stats.processed, stats.failed, stats.skipped) == (2, 0, 1)
+    assert sorted(c.pmid for c in files.claims()) == PMIDS
+
+
+def test_paper_failing_twice_stays_unfinished(store: ChunkStore, directory: Path) -> None:
+    llm = FakeLLM({"1": Replies([LLMError("down"), LLMError("down again")])})
+
+    run(llm, store, directory, ["1"])
+    stats, files = run(llm, store, directory, ["1"])
+
+    assert stats.failed == 1
+    assert [r.status for r in files.runs()] == ["failed", "failed"]
+    assert files.finished("fake-model", PROMPT.id) == set()
+
+
+def test_lines_left_by_an_interrupted_paper_are_removed(store: ChunkStore, directory: Path) -> None:
+    _, files = run(FakeLLM({"1": good("1")}), store, directory, ["1"])
+    # A paper interrupted after its claims were written but before its run line.
+    interrupted = files.claims()[0].model_copy(update={"pmid": "2", "claim_id": "2:c0"})
+    with files.claims_path.open("a", encoding="utf-8") as f:
+        f.write(interrupted.model_dump_json() + "\n")
+
+    stats, files = run(FakeLLM({"2": good("2")}), store, directory, ["1", "2"])
+
+    assert stats.removed_lines == 1
+    assert [c.claim_id for c in files.claims()] == ["1:c0", "2:c0"]
+
+
+def test_summary(store: ChunkStore, directory: Path) -> None:
+    llm = FakeLLM(
+        {
+            "1": [*good("1"), claim_item("1", 1, "reduced insulin", direction="no_difference")],
+            "2": [claim_item("2", 1, "Metformin reduced", subject="exercise")],
+            "3": [claim_item("3", 1, "wrong quote")],
+        }
+    )
+    stats, files = run(llm, store, directory)
+
+    summary = summarize(files, PMIDS, "fake-model", PROMPT.id)
+
+    assert (summary.finished, summary.unfinished, summary.claims) == (3, 0, 3)
+    assert summary.rejected_by_reason == {"quote_not_in_sentence": 1}
+    assert (summary.claims_per_paper_median, summary.claims_per_paper_max) == (1, 2)
+    assert summary.directions == {"improves": 2, "no_difference": 1}
+    assert summary.subjects_linked == pytest.approx(2 / 3)
+    assert summary.outcomes_linked == 0
+    assert (summary.input_tokens, summary.output_tokens) == (300, 60)
+    text = format_summary(stats, summary)
+    assert "Claims rejected: 1 (quote_not_in_sentence 1)" in text
+    assert "Linked to an entity: subjects 67%, outcomes 0%" in text
+
+
+def test_summary_counts_only_the_selected_papers(store: ChunkStore, directory: Path) -> None:
+    _, files = run(FakeLLM({pmid: good(pmid) for pmid in PMIDS}), store, directory)
+
+    summary = summarize(files, ["1"], "fake-model", PROMPT.id)
+
+    assert (summary.papers, summary.finished, summary.claims) == (1, 1, 1)
+
+
+STUDY_TYPES = {
+    **{f"m{i:03}": "Meta-Analysis" for i in range(60)},
+    **{f"r{i:03}": "RCT" for i in range(30)},
+    **{f"o{i:03}": "Other" for i in range(9)},
+    "c000": "Case Reports",
+}
+
+
+def test_sample_is_deterministic() -> None:
+    first = stratified_sample(STUDY_TYPES, 10, seed=42)
+
+    assert first == stratified_sample(STUDY_TYPES, 10, seed=42)
+    assert first != stratified_sample(STUDY_TYPES, 10, seed=7)
+    assert len(first) == len(set(first)) == 10
+
+
+def test_sample_is_stratified_by_study_type() -> None:
+    sample = stratified_sample(STUDY_TYPES, 20, seed=42)
+
+    counts = Counter(STUDY_TYPES[pmid] for pmid in sample)
+    assert counts == {"Meta-Analysis": 11, "RCT": 6, "Other": 2, "Case Reports": 1}
+
+
+def test_small_sample_takes_the_largest_study_types() -> None:
+    sample = stratified_sample(STUDY_TYPES, 2, seed=1)
+
+    assert sorted(STUDY_TYPES[pmid] for pmid in sample) == ["Meta-Analysis", "RCT"]
+
+
+def test_sample_larger_than_the_corpus_takes_everything() -> None:
+    assert stratified_sample(STUDY_TYPES, 500, seed=1) == sorted(STUDY_TYPES)
+
+
+def test_choose_papers() -> None:
+    types = {"1": "RCT", "2": "RCT", "3": "Other", "4": "Other"}
+
+    assert choose_papers(types, {"1"}, None, None) == ["1", "2", "3", "4"]
+    assert choose_papers(types, {"1"}, 2, None) == ["2", "3"]
+    assert choose_papers(types, {"1"}, 2, 5) == stratified_sample(types, 2, 5)
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [(["--limit", "0"], "at least 1"), (["--sample-seed", "4"], "needs --limit")],
+)
+def test_invalid_arguments(
+    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        s06.parse_args(["--condition", "pcos", *argv])
+    assert message in capsys.readouterr().err
+
+
+def test_main_runs_a_sample_and_reports_failures(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (directory / "pcos").mkdir()
+    (directory / STORE_FILENAME).rename(directory / "pcos" / STORE_FILENAME)
+    llm = FakeLLM({"1": good("1"), "2": LLMError("down"), "3": []})
+    providers: list[str] = []
+
+    def fake_client(_: object, provider: str) -> FakeLLM:
+        providers.append(provider)
+        return llm
+
+    monkeypatch.setattr(s06, "PROCESSED_DIR", directory)
+    monkeypatch.setattr(s06, "build_client", fake_client)
+
+    code = s06.main(["--condition", "pcos", "--provider", "ollama", "--limit", "3"])
+
+    assert code == 1
+    assert providers == ["ollama"]
+    output = capsys.readouterr().out
+    assert "This run: 2 papers extracted, 1 failed, 0 already finished" in output
+    assert (directory / "pcos" / "claim_runs.jsonl").is_file()

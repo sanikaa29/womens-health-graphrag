@@ -250,3 +250,7 @@ def test_rebuild_replaces_the_store(store_path: Path) -> None:
 
 def test_paper_count(store: ChunkStore) -> None:
     assert store.paper_count() == 2
+
+
+def test_study_types(store: ChunkStore) -> None:
+    assert store.study_types() == {"1": "RCT", "2": "RCT"}
