@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     llm_input_price_per_m: float = Field(default=0.0, ge=0)
     llm_output_price_per_m: float = Field(default=0.0, ge=0)
 
+    extraction_llm_provider: Literal["gemini", "ollama"] = "gemini"
+    # Claim extraction replies are longer than answers, so a local model needs more time.
+    extraction_llm_read_timeout: float = Field(default=300.0, gt=0)
+
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
 
     langsmith_api_key: SecretStr | None = None
