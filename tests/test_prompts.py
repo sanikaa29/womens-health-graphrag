@@ -17,6 +17,20 @@ def test_loads_the_answer_prompt() -> None:
     assert "Cite by PMID, never by source number." in " ".join(prompt.text.split())
 
 
+def test_loads_the_claim_extraction_prompt() -> None:
+    prompt = load_prompt("extract_claims", "v1")
+    text = " ".join(prompt.text.split())
+
+    assert prompt.id == "extract_claims_v1"
+    assert '{"claims": []}' in text
+    assert "copied character for character" in text
+    assert "Do not extract background, aims, hypotheses, methods" in text
+    assert (
+        '"no_difference" when the text reports no difference or no significant difference' in text
+    )
+    assert "null when the text does not state significance" in text
+
+
 def test_versions_live_side_by_side(tmp_path: Path) -> None:
     (tmp_path / "answer_v1.md").write_text("first\n", encoding="utf-8")
     (tmp_path / "answer_v2.md").write_text("second\n", encoding="utf-8")
