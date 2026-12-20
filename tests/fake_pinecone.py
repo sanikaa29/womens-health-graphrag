@@ -3,6 +3,23 @@ from types import SimpleNamespace
 from typing import Any
 
 
+def _matches_condition(value: Any, condition: Any) -> bool:
+    if not isinstance(condition, dict):
+        return value == condition
+    operators = {
+        "$eq": lambda expected: value == expected,
+        "$gte": lambda bound: value is not None and value >= bound,
+        "$lte": lambda bound: value is not None and value <= bound,
+        "$in": lambda allowed: value in allowed,
+    }
+    return all(operators[operator](operand) for operator, operand in condition.items())
+
+
+def matches_filter(metadata: dict[str, Any], filter: dict[str, Any]) -> bool:
+    """Supports the subset of Pinecone's metadata filter language the project uses."""
+    return all(_matches_condition(metadata.get(key), value) for key, value in filter.items())
+
+
 class FakeIndex:
     """Keeps vectors in memory per namespace and answers like the Pinecone data plane."""
 
@@ -13,6 +30,7 @@ class FakeIndex:
         self.deletes: list[list[str]] = []
         self.failures: dict[str, list[Exception]] = {}
         self.stale_counts: list[int] = []
+        self.queries: list[dict[str, Any]] = []
 
     def _fail(self, operation: str) -> None:
         pending = self.failures.get(operation)
@@ -63,6 +81,7 @@ class FakeIndex:
         include_metadata: bool = False,
     ) -> SimpleNamespace:
         self._fail("query")
+        self.queries.append({"top_k": top_k, "namespace": namespace, "filter": filter})
         scored = [
             SimpleNamespace(
                 id=stored["id"],
@@ -70,8 +89,7 @@ class FakeIndex:
                 metadata=stored["metadata"] if include_metadata else None,
             )
             for stored in self.namespaces.get(namespace, {}).values()
-            if not filter
-            or all(stored["metadata"].get(key) == value for key, value in filter.items())
+            if matches_filter(stored["metadata"], filter or {})
         ]
         scored.sort(key=lambda match: match.score, reverse=True)
         return SimpleNamespace(matches=scored[:top_k])
