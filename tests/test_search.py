@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from backend.config import Settings
+from backend.retrieval.encoders import ModelNotCachedError
 from backend.retrieval.retriever import (
     RetrievalFilters,
     RetrievalResult,
@@ -194,6 +195,7 @@ def test_year_range_in_wrong_order(fake: dict[str, Any]) -> None:
     [
         RetrieverError("run make index first"),
         VectorIndexError("Pinecone query timed out 5 times"),
+        ModelNotCachedError("test/cross is not in the local Hugging Face cache"),
         ValueError("question must not be empty"),
     ],
 )

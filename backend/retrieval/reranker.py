@@ -10,11 +10,14 @@ from backend.retrieval.encoders import BatchRunner, DeviceSetting, LazyModel, Mo
 RERANK_MAX_LENGTH = 512
 
 
-def load_cross_encoder(model_name: str, revision: str | None) -> tuple[Any, Any]:
+def load_cross_encoder(
+    model_name: str, revision: str | None, *, local_files_only: bool = False
+) -> tuple[Any, Any]:
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
-    model = AutoModelForSequenceClassification.from_pretrained(model_name, revision=revision)
+    options = {"revision": revision, "local_files_only": local_files_only}
+    tokenizer = AutoTokenizer.from_pretrained(model_name, **options)
+    model = AutoModelForSequenceClassification.from_pretrained(model_name, **options)
     return tokenizer, model
 
 

@@ -27,12 +27,39 @@ def resolve_device(setting: DeviceSetting) -> str:
     return setting
 
 
-def load_pretrained(model_name: str, revision: str | None) -> tuple[Any, Any]:
+class ModelNotCachedError(Exception):
+    pass
+
+
+def _not_cached(model_name: str, revision: str | None) -> ModelNotCachedError:
+    option = f" --revision {revision}" if revision else ""
+    return ModelNotCachedError(
+        f"{model_name}{f' at revision {revision}' if revision else ''} is not in the local "
+        f"Hugging Face cache: download it with hf download {model_name}{option}"
+    )
+
+
+def load_pretrained(
+    model_name: str, revision: str | None, *, local_files_only: bool = False
+) -> tuple[Any, Any]:
     from transformers import AutoModel, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
-    model = AutoModel.from_pretrained(model_name, revision=revision)
+    options = {"revision": revision, "local_files_only": local_files_only}
+    tokenizer = AutoTokenizer.from_pretrained(model_name, **options)
+    model = AutoModel.from_pretrained(model_name, **options)
     return tokenizer, model
+
+
+def cached_loader(loader: Callable[..., tuple[Any, Any]]) -> ModelLoader:
+    """Wraps a loader so that it reads only the local cache and never contacts the Hub."""
+
+    def load(model_name: str, revision: str | None) -> tuple[Any, Any]:
+        try:
+            return loader(model_name, revision, local_files_only=True)
+        except OSError as error:
+            raise _not_cached(model_name, revision) from error
+
+    return load
 
 
 def model_revision(model_name: str) -> str:
@@ -43,6 +70,48 @@ def model_revision(model_name: str) -> str:
     if not sha:
         raise ValueError(f"the Hugging Face Hub returned no revision for {model_name}")
     return sha
+
+
+def cached_revision(model_name: str) -> str:
+    """Returns the commit hash of the cached copy of model_name without contacting the Hub: the
+    revision main points to or, for a model downloaded by commit hash, the only cached revision
+    that holds a full model. Conversion branches such as refs/pr/N hold weights only."""
+    from huggingface_hub import CacheNotFound, scan_cache_dir
+
+    try:
+        repos = scan_cache_dir().repos
+    except CacheNotFound:
+        raise _not_cached(model_name, None) from None
+    revisions = [
+        revision
+        for repo in repos
+        if repo.repo_id == model_name and repo.repo_type == "model"
+        for revision in repo.revisions
+    ]
+    for revision in revisions:
+        if "main" in revision.refs:
+            return revision.commit_hash
+    complete = sorted(
+        revision.commit_hash
+        for revision in revisions
+        if any(file.file_name == "config.json" for file in revision.files)
+    )
+    if not complete:
+        raise _not_cached(model_name, None)
+    if len(complete) > 1:
+        raise ModelNotCachedError(
+            f"{model_name} has {len(complete)} cached revisions and none is marked main: "
+            f"download the one to use with hf download {model_name} --revision <commit hash>"
+        )
+    return complete[0]
+
+
+def require_cached(model_name: str, revision: str) -> None:
+    """Raises ModelNotCachedError unless revision of model_name is in the local cache."""
+    from huggingface_hub import try_to_load_from_cache
+
+    if not isinstance(try_to_load_from_cache(model_name, "config.json", revision=revision), str):
+        raise _not_cached(model_name, revision)
 
 
 def _is_out_of_memory(error: Exception) -> bool:

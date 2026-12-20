@@ -11,9 +11,15 @@ from pydantic import BaseModel, Field, model_validator
 from backend.config import PROCESSED_DIR, Settings, load_conditions
 from backend.retrieval.chunk_store import STORE_FILENAME, ChunkStore
 from backend.retrieval.embedding_manifest import load_manifest
-from backend.retrieval.encoders import MedCPTEncoder, model_revision
+from backend.retrieval.encoders import (
+    MedCPTEncoder,
+    cached_loader,
+    cached_revision,
+    load_pretrained,
+    require_cached,
+)
 from backend.retrieval.records import Chunk, StoredPaper
-from backend.retrieval.reranker import MedCPTReranker
+from backend.retrieval.reranker import MedCPTReranker, load_cross_encoder
 from backend.retrieval.vector_index import Match, VectorIndex, VectorIndexError, pinecone_client
 
 logger = logging.getLogger(__name__)
@@ -307,14 +313,20 @@ def build_retriever(
             raise RetrieverError(f"no chunk store for {condition}: run make ingest first")
         return ChunkStore(path)
 
+    # Serving never contacts the Hugging Face Hub: models and their revisions come from the
+    # local cache, and a model that is not cached fails here rather than on the first question.
+    query_revision = query_encoder_revision(settings, processed_dir)
+    require_cached(settings.query_encoder_model, query_revision)
     encoder = MedCPTEncoder.from_settings(
-        settings, query_revision=query_encoder_revision(settings, processed_dir)
+        settings, query_revision=query_revision, loader=cached_loader(load_pretrained)
     )
-    reranker = (
-        MedCPTReranker.from_settings(settings, revision=model_revision(settings.reranker_model))
-        if rerank
-        else None
-    )
+    reranker = None
+    if rerank:
+        reranker = MedCPTReranker.from_settings(
+            settings,
+            revision=cached_revision(settings.reranker_model),
+            loader=cached_loader(load_cross_encoder),
+        )
     return Retriever(
         encoder=encoder,
         reranker=reranker,

@@ -1,13 +1,17 @@
 import itertools
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
 
 from backend.config import Settings
+from backend.retrieval import retriever as retriever_module
 from backend.retrieval.chunk_store import ChunkStore, build_store
 from backend.retrieval.embedding_manifest import MANIFEST_FILENAME, EmbeddingManifest
+from backend.retrieval.encoders import ModelNotCachedError
 from backend.retrieval.records import Chunk, Sentence, StoredPaper
 from backend.retrieval.retriever import (
     RetrievalFilters,
@@ -378,3 +382,84 @@ def test_query_encoder_model_must_match_the_index(tmp_path: Path) -> None:
 def test_build_retriever_needs_a_pinecone_key(tmp_path: Path) -> None:
     with pytest.raises(RetrieverError, match="PINECONE_API_KEY"):
         build_retriever(Settings(_env_file=None), processed_dir=tmp_path)
+
+
+class OfflineHub:
+    """A local model cache; any attempt to reach the Hub fails the test."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.snapshots: set[tuple[str, str]] = set()
+
+        def no_hub(*_: Any, **__: Any) -> Any:
+            raise AssertionError("the Hub must not be contacted")
+
+        monkeypatch.setattr("huggingface_hub.HfApi", no_hub)
+        monkeypatch.setattr("huggingface_hub.try_to_load_from_cache", self.try_to_load_from_cache)
+        monkeypatch.setattr("huggingface_hub.scan_cache_dir", self.scan_cache_dir)
+        monkeypatch.setattr(retriever_module, "pinecone_client", lambda settings: FakePinecone())
+
+    def try_to_load_from_cache(
+        self, repo_id: str, filename: str, revision: str | None = None
+    ) -> str | None:
+        return f"/cache/{revision}/{filename}" if (repo_id, revision) in self.snapshots else None
+
+    def scan_cache_dir(self) -> SimpleNamespace:
+        repos = [
+            SimpleNamespace(
+                repo_id=repo_id,
+                repo_type="model",
+                revisions=[
+                    SimpleNamespace(
+                        commit_hash=revision,
+                        refs=frozenset(),
+                        files=[SimpleNamespace(file_name="config.json")],
+                    )
+                ],
+            )
+            for repo_id, revision in self.snapshots
+        ]
+        return SimpleNamespace(repos=repos)
+
+
+SERVING_SETTINGS = {
+    "query_encoder_model": "test/query",
+    "reranker_model": "test/cross",
+    "embedding_device": "cpu",
+}
+
+
+def test_build_retriever_takes_models_from_the_local_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = OfflineHub(monkeypatch)
+    hub.snapshots |= {("test/query", "q7"), ("test/cross", "c3")}
+    write_manifest(tmp_path / "pcos", "test/query", "q7")
+
+    built = build_retriever(Settings(_env_file=None, **SERVING_SETTINGS), processed_dir=tmp_path)
+
+    assert built._reranker is not None
+    assert built._reranker.revision == "c3"
+
+
+def test_build_retriever_fails_when_the_query_encoder_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = OfflineHub(monkeypatch)
+    hub.snapshots |= {("test/query", "older"), ("test/cross", "c3")}
+    write_manifest(tmp_path / "pcos", "test/query", "q7")
+
+    with pytest.raises(ModelNotCachedError, match="test/query at revision q7"):
+        build_retriever(Settings(_env_file=None, **SERVING_SETTINGS), processed_dir=tmp_path)
+
+
+def test_build_retriever_fails_when_the_reranker_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = OfflineHub(monkeypatch)
+    hub.snapshots |= {("test/query", "q7")}
+    write_manifest(tmp_path / "pcos", "test/query", "q7")
+    settings = Settings(_env_file=None, **SERVING_SETTINGS)
+
+    with pytest.raises(ModelNotCachedError, match="hf download test/cross"):
+        build_retriever(settings, processed_dir=tmp_path)
+    assert build_retriever(settings, rerank=False, processed_dir=tmp_path)._reranker is None

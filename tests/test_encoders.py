@@ -1,3 +1,5 @@
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -11,6 +13,10 @@ from backend.retrieval.encoders import (
     EMBEDDING_DIMENSION,
     QUERY_MAX_LENGTH,
     MedCPTEncoder,
+    ModelNotCachedError,
+    cached_loader,
+    cached_revision,
+    require_cached,
     resolve_device,
 )
 
@@ -273,3 +279,129 @@ def test_model_revision_uses_the_hub(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr("huggingface_hub.HfApi", FakeApi)
     assert encoders.model_revision("test/article") == "abc123"
+
+
+def cached_repo(repo_id: str, *revisions: tuple[str, set[str], list[str]]) -> SimpleNamespace:
+    return SimpleNamespace(
+        repo_id=repo_id,
+        repo_type="model",
+        revisions=[
+            SimpleNamespace(
+                commit_hash=commit_hash,
+                refs=frozenset(refs),
+                files=[SimpleNamespace(file_name=name) for name in files],
+            )
+            for commit_hash, refs, files in revisions
+        ],
+    )
+
+
+FULL_MODEL = ["config.json", "model.safetensors", "vocab.txt"]
+
+
+@pytest.fixture
+def hub_cache(monkeypatch: pytest.MonkeyPatch) -> list[SimpleNamespace]:
+    repos: list[SimpleNamespace] = []
+    monkeypatch.setattr("huggingface_hub.scan_cache_dir", lambda: SimpleNamespace(repos=repos))
+
+    def no_hub(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the Hub must not be contacted")
+
+    monkeypatch.setattr("huggingface_hub.HfApi", no_hub)
+    return repos
+
+
+def test_cached_revision_prefers_main(hub_cache: list[SimpleNamespace]) -> None:
+    hub_cache.append(
+        cached_repo("test/model", ("old", set(), FULL_MODEL), ("new", {"main"}, FULL_MODEL))
+    )
+    assert cached_revision("test/model") == "new"
+
+
+def test_cached_revision_of_a_model_downloaded_by_hash(hub_cache: list[SimpleNamespace]) -> None:
+    hub_cache.append(
+        cached_repo(
+            "test/model",
+            ("full", set(), ["config.json", "pytorch_model.bin"]),
+            ("conversion", {"refs/pr/3"}, ["model.safetensors"]),
+        )
+    )
+    hub_cache.append(cached_repo("test/other", ("elsewhere", {"main"}, FULL_MODEL)))
+    assert cached_revision("test/model") == "full"
+
+
+def test_model_not_cached(hub_cache: list[SimpleNamespace]) -> None:
+    hub_cache.append(cached_repo("test/other", ("elsewhere", {"main"}, FULL_MODEL)))
+    with pytest.raises(ModelNotCachedError, match="hf download test/model"):
+        cached_revision("test/model")
+
+
+def test_ambiguous_cached_revisions(hub_cache: list[SimpleNamespace]) -> None:
+    hub_cache.append(cached_repo("test/model", ("a", set(), FULL_MODEL), ("b", set(), FULL_MODEL)))
+    with pytest.raises(ModelNotCachedError, match="2 cached revisions"):
+        cached_revision("test/model")
+
+
+def test_no_cache_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    from huggingface_hub import CacheNotFound
+
+    def missing() -> Any:
+        raise CacheNotFound("no cache", cache_dir=Path("/nowhere"))
+
+    monkeypatch.setattr("huggingface_hub.scan_cache_dir", missing)
+    with pytest.raises(ModelNotCachedError, match="not in the local Hugging Face cache"):
+        cached_revision("test/model")
+
+
+def test_require_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    cached = {("test/model", "abc"): "/cache/snapshots/abc/config.json"}
+    monkeypatch.setattr(
+        "huggingface_hub.try_to_load_from_cache",
+        lambda repo_id, filename, revision=None: cached.get((repo_id, revision)),
+    )
+
+    require_cached("test/model", "abc")
+    with pytest.raises(ModelNotCachedError, match="at revision def is not in the local"):
+        require_cached("test/model", "def")
+
+
+def test_cached_loader_reads_only_local_files() -> None:
+    calls: list[tuple[str, str | None, dict[str, Any]]] = []
+
+    def loader(model_name: str, revision: str | None, **options: Any) -> tuple[Any, Any]:
+        calls.append((model_name, revision, options))
+        return "tokenizer", "model"
+
+    assert cached_loader(loader)("test/model", "abc") == ("tokenizer", "model")
+    assert calls == [("test/model", "abc", {"local_files_only": True})]
+
+
+def test_cached_loader_explains_a_missing_model() -> None:
+    def loader(model_name: str, revision: str | None, **options: Any) -> tuple[Any, Any]:
+        raise OSError("We couldn't connect to the Hub and the files are not cached")
+
+    with pytest.raises(ModelNotCachedError, match="hf download test/model --revision abc"):
+        cached_loader(loader)("test/model", "abc")
+
+
+@pytest.mark.parametrize("local_files_only", [False, True])
+def test_load_pretrained_passes_the_revision(
+    monkeypatch: pytest.MonkeyPatch, local_files_only: bool
+) -> None:
+    loaded: list[tuple[str, str, dict[str, Any]]] = []
+
+    def fake_class(kind: str) -> Any:
+        def from_pretrained(name: str, **options: Any) -> str:
+            loaded.append((kind, name, options))
+            return kind
+
+        return SimpleNamespace(from_pretrained=from_pretrained)
+
+    monkeypatch.setattr("transformers.AutoTokenizer", fake_class("tokenizer"))
+    monkeypatch.setattr("transformers.AutoModel", fake_class("model"))
+
+    pair = encoders.load_pretrained("test/model", "abc", local_files_only=local_files_only)
+
+    assert pair == ("tokenizer", "model")
+    options = {"revision": "abc", "local_files_only": local_files_only}
+    assert loaded == [("tokenizer", "test/model", options), ("model", "test/model", options)]

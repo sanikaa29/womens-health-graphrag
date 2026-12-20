@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pydantic import ValidationError
 
 from backend.config import Settings, get_settings
+from backend.retrieval.encoders import ModelNotCachedError
 from backend.retrieval.retriever import (
     DEFAULT_TOP_K,
     DEFAULT_TOP_N,
@@ -100,7 +101,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 filters=filters,
                 rerank=rerank,
             )
-    except (RetrieverError, VectorIndexError, ValueError) as error:
+    except (RetrieverError, ModelNotCachedError, VectorIndexError, ValueError) as error:
         raise SystemExit(str(error)) from None
     print(format_result(result))
     return 0

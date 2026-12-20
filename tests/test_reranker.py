@@ -147,12 +147,15 @@ def test_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (reranker.device, reranker.batch_size) == ("cpu", 5)
 
 
-def test_load_cross_encoder_uses_a_classification_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    loaded: list[tuple[str, str, str | None]] = []
+@pytest.mark.parametrize("local_files_only", [False, True])
+def test_load_cross_encoder_uses_a_classification_head(
+    monkeypatch: pytest.MonkeyPatch, local_files_only: bool
+) -> None:
+    loaded: list[tuple[str, str, dict[str, Any]]] = []
 
     def fake_class(kind: str) -> Any:
-        def from_pretrained(name: str, revision: str | None = None) -> str:
-            loaded.append((kind, name, revision))
+        def from_pretrained(name: str, **options: Any) -> str:
+            loaded.append((kind, name, options))
             return kind
 
         return SimpleNamespace(from_pretrained=from_pretrained)
@@ -160,5 +163,10 @@ def test_load_cross_encoder_uses_a_classification_head(monkeypatch: pytest.Monke
     monkeypatch.setattr("transformers.AutoTokenizer", fake_class("tokenizer"))
     monkeypatch.setattr("transformers.AutoModelForSequenceClassification", fake_class("classifier"))
 
-    assert reranker_module.load_cross_encoder("test/cross", "c1") == ("tokenizer", "classifier")
-    assert loaded == [("tokenizer", "test/cross", "c1"), ("classifier", "test/cross", "c1")]
+    loaded_pair = reranker_module.load_cross_encoder(
+        "test/cross", "c1", local_files_only=local_files_only
+    )
+
+    assert loaded_pair == ("tokenizer", "classifier")
+    options = {"revision": "c1", "local_files_only": local_files_only}
+    assert loaded == [("tokenizer", "test/cross", options), ("classifier", "test/cross", options)]
