@@ -337,3 +337,8 @@ def test_wait_for_count_gives_up_after_timeout(harness: Harness) -> None:
     )
 
     assert count == 0
+
+
+def test_build_index_needs_a_pinecone_key() -> None:
+    with pytest.raises(SystemExit, match="PINECONE_API_KEY is not set"):
+        s05.build_index(Settings(_env_file=None), "pcos")

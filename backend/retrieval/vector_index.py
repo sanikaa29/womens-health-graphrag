@@ -2,6 +2,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+import httpx
 from pinecone import ApiError, PineconeConnectionError, PineconeTimeoutError, ServerlessSpec
 from pydantic import BaseModel
 from tenacity import (
@@ -12,6 +13,7 @@ from tenacity import (
     wait_exponential,
 )
 
+from backend.config import Settings
 from backend.retrieval.encoders import EMBEDDING_DIMENSION
 
 logger = logging.getLogger(__name__)
@@ -46,6 +48,19 @@ def is_transient(error: BaseException) -> bool:
     if isinstance(error, PineconeConnectionError | PineconeTimeoutError):
         return True
     return isinstance(error, ApiError) and (error.status_code == 429 or error.status_code >= 500)
+
+
+def pinecone_client(settings: Settings) -> Any:
+    """A Pinecone client whose every request, control and data plane, has connect and read
+    timeouts. The client retries a timed-out request itself before raising."""
+    from pinecone import Pinecone
+
+    if settings.pinecone_api_key is None:
+        raise VectorIndexError("PINECONE_API_KEY is not set in .env")
+    timeout = httpx.Timeout(
+        settings.pinecone_read_timeout, connect=settings.pinecone_connect_timeout
+    )
+    return Pinecone(api_key=settings.pinecone_api_key.get_secret_value(), timeout=timeout)
 
 
 def clean_metadata(metadata: Mapping[str, MetadataValue | None]) -> dict[str, MetadataValue]:
@@ -84,7 +99,14 @@ class VectorIndex:
         )
 
     def _call(self, function: Callable[..., Any], /, **kwargs: Any) -> Any:
-        return self._retrying(function, **kwargs)
+        try:
+            return self._retrying(function, **kwargs)
+        except PineconeTimeoutError as error:
+            name = getattr(function, "__name__", "request")
+            raise VectorIndexError(
+                f"Pinecone {name} timed out {MAX_ATTEMPTS} times ({error}): check the network, "
+                "or raise PINECONE_CONNECT_TIMEOUT or PINECONE_READ_TIMEOUT in .env"
+            ) from error
 
     def ensure_index(self) -> bool:
         """Creates the index if it is missing and returns whether it was created; raises
@@ -114,7 +136,7 @@ class VectorIndex:
     @property
     def index(self) -> Any:
         if self._index is None:
-            self._index = self._client.Index(name=self.index_name)
+            self._index = self._call(self._client.Index, name=self.index_name)
         return self._index
 
     def upsert(self, vectors: Sequence[Vector]) -> int:

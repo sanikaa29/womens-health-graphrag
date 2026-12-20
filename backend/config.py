@@ -26,6 +26,8 @@ class Settings(BaseSettings):
 
     pinecone_api_key: SecretStr | None = None
     pinecone_index: str = "womens-health"
+    pinecone_connect_timeout: float = Field(default=5.0, gt=0)
+    pinecone_read_timeout: float = Field(default=20.0, gt=0)
 
     article_encoder_model: str = "ncbi/MedCPT-Article-Encoder"
     query_encoder_model: str = "ncbi/MedCPT-Query-Encoder"

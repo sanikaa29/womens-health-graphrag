@@ -15,6 +15,7 @@ from backend.retrieval.retriever import (
     RetrieverError,
     build_retriever,
 )
+from backend.retrieval.vector_index import VectorIndexError
 
 TITLE_WIDTH = 72
 PROJECT_LOGGERS = ("backend", "scripts")
@@ -99,7 +100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 filters=filters,
                 rerank=rerank,
             )
-    except (RetrieverError, ValueError) as error:
+    except (RetrieverError, VectorIndexError, ValueError) as error:
         raise SystemExit(str(error)) from None
     print(format_result(result))
     return 0

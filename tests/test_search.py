@@ -10,6 +10,7 @@ from backend.retrieval.retriever import (
     RetrievedChunk,
     RetrieverError,
 )
+from backend.retrieval.vector_index import VectorIndexError
 from scripts import search
 
 TIMINGS = RetrievalTimings(
@@ -189,7 +190,12 @@ def test_year_range_in_wrong_order(fake: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize(
-    "error", [RetrieverError("run make index first"), ValueError("question must not be empty")]
+    "error",
+    [
+        RetrieverError("run make index first"),
+        VectorIndexError("Pinecone query timed out 5 times"),
+        ValueError("question must not be empty"),
+    ],
 )
 def test_errors_become_messages(fake: dict[str, Any], error: Exception) -> None:
     fake["answer"] = error

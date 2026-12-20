@@ -1,6 +1,11 @@
+from typing import Any
+
+import httpx
 import pytest
 from pinecone import ApiError, Metric, PineconeConnectionError, PineconeTimeoutError
+from pydantic import SecretStr
 
+from backend.config import Settings
 from backend.retrieval.vector_index import (
     MAX_ATTEMPTS,
     UPSERT_BATCH_SIZE,
@@ -10,6 +15,7 @@ from backend.retrieval.vector_index import (
     VectorIndexError,
     clean_metadata,
     is_transient,
+    pinecone_client,
 )
 from tests.fake_pinecone import FakePinecone
 
@@ -108,6 +114,75 @@ def test_retries_give_up_after_max_attempts() -> None:
     with pytest.raises(ApiError):
         make_index(client).upsert([vector(1)])
     assert client.data.upserts == []
+
+
+def test_timeouts_end_in_a_clear_error_after_max_attempts() -> None:
+    client = FakePinecone(existing={"womens-health": (DIMENSION, "dotproduct")})
+    client.data.failures["query"] = [PineconeTimeoutError("The read operation timed out")] * (
+        MAX_ATTEMPTS
+    )
+
+    with pytest.raises(VectorIndexError) as caught:
+        make_index(client).query([1.0, 0.0, 0.0], top_k=1)
+
+    message = str(caught.value)
+    assert f"Pinecone query timed out {MAX_ATTEMPTS} times" in message
+    assert "The read operation timed out" in message
+    assert "PINECONE_CONNECT_TIMEOUT" in message
+    assert "PINECONE_READ_TIMEOUT" in message
+    assert isinstance(caught.value.__cause__, PineconeTimeoutError)
+
+
+def test_a_timeout_that_recovers_is_retried() -> None:
+    client = FakePinecone(existing={"womens-health": (DIMENSION, "dotproduct")})
+    client.data.failures["query"] = [PineconeTimeoutError("timed out")]
+    assert make_index(client).query([1.0, 0.0, 0.0], top_k=1) == []
+
+
+def test_control_plane_timeouts_end_in_a_clear_error() -> None:
+    client = FakePinecone()
+    client.failures = [PineconeTimeoutError("timed out")] * MAX_ATTEMPTS
+    with pytest.raises(VectorIndexError, match="Pinecone has_index timed out"):
+        make_index(client).ensure_index()
+
+
+def test_index_host_lookup_goes_through_retries() -> None:
+    class FlakyClient(FakePinecone):
+        def __init__(self) -> None:
+            super().__init__(existing={"womens-health": (DIMENSION, "dotproduct")})
+            self.lookups = 0
+
+        def Index(self, *, name: str) -> Any:  # noqa: N802 - mirrors the Pinecone client
+            self.lookups += 1
+            if self.lookups == 1:
+                raise PineconeTimeoutError("timed out")
+            return super().Index(name=name)
+
+    client = FlakyClient()
+    assert make_index(client).count() == 0
+    assert client.lookups == 2
+
+
+def test_pinecone_client_sets_connect_and_read_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[dict[str, Any]] = []
+    monkeypatch.setattr("pinecone.Pinecone", lambda **kwargs: created.append(kwargs) or "client")
+    settings = Settings(
+        _env_file=None,
+        pinecone_api_key=SecretStr("key"),
+        pinecone_connect_timeout=3.0,
+        pinecone_read_timeout=12.0,
+    )
+
+    assert pinecone_client(settings) == "client"
+
+    [kwargs] = created
+    assert kwargs["api_key"] == "key"
+    assert kwargs["timeout"] == httpx.Timeout(12.0, connect=3.0)
+
+
+def test_pinecone_client_needs_an_api_key() -> None:
+    with pytest.raises(VectorIndexError, match="PINECONE_API_KEY"):
+        pinecone_client(Settings(_env_file=None))
 
 
 def test_client_errors_are_not_retried() -> None:

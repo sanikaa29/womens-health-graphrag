@@ -14,7 +14,7 @@ from backend.retrieval.embedding_manifest import load_manifest
 from backend.retrieval.encoders import MedCPTEncoder, model_revision
 from backend.retrieval.records import Chunk, StoredPaper
 from backend.retrieval.reranker import MedCPTReranker
-from backend.retrieval.vector_index import Match, VectorIndex
+from backend.retrieval.vector_index import Match, VectorIndex, VectorIndexError, pinecone_client
 
 logger = logging.getLogger(__name__)
 
@@ -296,11 +296,10 @@ def query_encoder_revision(settings: Settings, processed_dir: Path) -> str:
 def build_retriever(
     settings: Settings, *, rerank: bool = True, processed_dir: Path = PROCESSED_DIR
 ) -> Retriever:
-    from pinecone import Pinecone
-
-    if settings.pinecone_api_key is None:
-        raise RetrieverError("PINECONE_API_KEY is not set in .env")
-    client = Pinecone(api_key=settings.pinecone_api_key.get_secret_value())
+    try:
+        client = pinecone_client(settings)
+    except VectorIndexError as error:
+        raise RetrieverError(str(error)) from None
 
     def store_for(condition: str) -> ChunkStore:
         path = processed_dir / condition / STORE_FILENAME

@@ -17,7 +17,13 @@ from backend.retrieval.embedding_manifest import (
 )
 from backend.retrieval.encoders import EMBEDDING_DIMENSION, MedCPTEncoder, model_revision
 from backend.retrieval.records import Chunk, StoredPaper
-from backend.retrieval.vector_index import Vector, VectorIndex, clean_metadata
+from backend.retrieval.vector_index import (
+    Vector,
+    VectorIndex,
+    VectorIndexError,
+    clean_metadata,
+    pinecone_client,
+)
 from ingestion.s01_search_pubmed import display_path
 from ingestion.s04_build_store import BUILT_AT_KEY, STORE_FILENAME
 
@@ -240,11 +246,10 @@ def build_encoder(
 
 
 def build_index(settings: Settings, namespace: str) -> VectorIndex:
-    from pinecone import Pinecone
-
-    if settings.pinecone_api_key is None:
-        raise SystemExit("PINECONE_API_KEY is not set in .env")
-    client = Pinecone(api_key=settings.pinecone_api_key.get_secret_value())
+    try:
+        client = pinecone_client(settings)
+    except VectorIndexError as error:
+        raise SystemExit(str(error)) from None
     return VectorIndex(client, settings.pinecone_index, namespace)
 
 

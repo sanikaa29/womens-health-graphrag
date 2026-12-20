@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from backend.config import (
     Condition,
@@ -14,6 +15,8 @@ ENV_KEYS = (
     "NCBI_EMAIL",
     "PINECONE_API_KEY",
     "PINECONE_INDEX",
+    "PINECONE_CONNECT_TIMEOUT",
+    "PINECONE_READ_TIMEOUT",
     "ARTICLE_ENCODER_MODEL",
     "QUERY_ENCODER_MODEL",
     "EMBEDDING_DEVICE",
@@ -47,6 +50,8 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
                 "NCBI_EMAIL=test@example.com",
                 "PINECONE_API_KEY=pinecone-test-key",
                 "PINECONE_INDEX=test-index",
+                "PINECONE_CONNECT_TIMEOUT=2.5",
+                "PINECONE_READ_TIMEOUT=40",
                 "ARTICLE_ENCODER_MODEL=test/article-encoder",
                 "QUERY_ENCODER_MODEL=test/query-encoder",
                 "EMBEDDING_DEVICE=cpu",
@@ -69,6 +74,7 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
 
     settings = Settings(_env_file=env_file)
 
+    assert (settings.pinecone_connect_timeout, settings.pinecone_read_timeout) == (2.5, 40.0)
     assert settings.ncbi_api_key is not None
     assert settings.ncbi_api_key.get_secret_value() == "ncbi-test-key"
     assert settings.ncbi_email == "test@example.com"
@@ -92,6 +98,7 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
     settings = Settings(_env_file=None)
 
     assert settings.pinecone_index == "womens-health"
+    assert (settings.pinecone_connect_timeout, settings.pinecone_read_timeout) == (5.0, 20.0)
     assert settings.article_encoder_model == "ncbi/MedCPT-Article-Encoder"
     assert settings.query_encoder_model == "ncbi/MedCPT-Query-Encoder"
     assert settings.embedding_device == "auto"
@@ -163,3 +170,9 @@ def test_evidence_weights_require_default(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="default"):
         load_evidence_weights(path)
+
+
+@pytest.mark.parametrize("key", ["pinecone_connect_timeout", "pinecone_read_timeout"])
+def test_pinecone_timeouts_must_be_positive(clean_env: None, key: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{key: 0})
