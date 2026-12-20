@@ -281,5 +281,8 @@ class ChunkStore:
         finally:
             cursor.close()
 
+    def paper_count(self) -> int:
+        return self._rows("SELECT COUNT(*) AS n FROM papers")[0]["n"]
+
     def build_info(self) -> dict[str, str]:
         return {row["key"]: row["value"] for row in self._rows("SELECT key, value FROM build_info")}

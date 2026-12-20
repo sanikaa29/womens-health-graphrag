@@ -177,6 +177,18 @@ class VectorIndex:
         summary = stats.namespaces.get(self.namespace)
         return summary.vector_count if summary else 0
 
+    def ping(self) -> int:
+        """Returns the namespace's vector count after one attempt, for health checks that must
+        answer quickly; the client's own retries still apply."""
+        try:
+            stats = self.index.describe_index_stats()
+        except PineconeTimeoutError as error:
+            raise VectorIndexError(f"Pinecone did not respond in time ({error})") from error
+        except (ApiError, PineconeConnectionError) as error:
+            raise VectorIndexError(f"Pinecone is unreachable ({error})") from error
+        summary = stats.namespaces.get(self.namespace)
+        return summary.vector_count if summary else 0
+
     def query(
         self,
         vector: Sequence[float],

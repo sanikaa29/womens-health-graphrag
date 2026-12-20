@@ -50,6 +50,13 @@ class VectorSearch(Protocol):
         self, vector: Sequence[float], top_k: int, filter: dict[str, Any] | None = None
     ) -> list[Match]: ...
 
+    def ping(self) -> int: ...
+
+
+class RetrieverModels(BaseModel):
+    query_encoder: str
+    reranker: str | None
+
 
 class RetrievalFilters(BaseModel):
     year_from: int | None = None
@@ -135,8 +142,11 @@ class Retriever:
         index_for: Callable[[str], VectorSearch],
         store_for: Callable[[str], ChunkStore],
         min_score: float,
+        models: RetrieverModels | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
+        self.models = models or RetrieverModels(query_encoder="unknown", reranker=None)
+        self.models_loaded = False
         self._encoder = encoder
         self._reranker = reranker
         self._index_for = index_for
@@ -161,6 +171,21 @@ class Retriever:
         traceback: TracebackType | None,
     ) -> None:
         self.close()
+
+    def warm_up(self) -> None:
+        """Loads the models now rather than on the first question."""
+        self._encoder.encode_queries(["warm up"])
+        if self._reranker is not None:
+            self._reranker.score("warm up", [("warm up", "warm up")])
+        self.models_loaded = True
+
+    def check_store(self, condition: str) -> int:
+        """Returns the number of papers in the condition's store; raises if it is unreadable."""
+        return self._store(condition).paper_count()
+
+    def check_index(self, condition: str) -> int:
+        """Returns the number of vectors in the condition's namespace after one request."""
+        return self._index(condition).ping()
 
     def _index(self, condition: str) -> VectorSearch:
         if condition not in self._indexes:
@@ -327,10 +352,15 @@ def build_retriever(
             revision=cached_revision(settings.reranker_model),
             loader=cached_loader(load_cross_encoder),
         )
+    models = RetrieverModels(
+        query_encoder=f"{settings.query_encoder_model}@{query_revision[:7]}",
+        reranker=f"{reranker.model_name}@{(reranker.revision or '')[:7]}" if reranker else None,
+    )
     return Retriever(
         encoder=encoder,
         reranker=reranker,
         index_for=lambda condition: VectorIndex(client, settings.pinecone_index, condition),
         store_for=store_for,
         min_score=settings.retrieval_min_score,
+        models=models,
     )
