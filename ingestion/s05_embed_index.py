@@ -1,16 +1,20 @@
 import argparse
-import json
 import logging
 import sys
 import time
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 import numpy as np
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from backend.config import PROJECT_ROOT, Settings, get_settings
 from backend.retrieval.chunk_store import ChunkStore
+from backend.retrieval.embedding_manifest import (
+    EmbeddingManifest,
+    SavedEmbeddings,
+    load_embeddings,
+    save_embeddings,
+)
 from backend.retrieval.encoders import EMBEDDING_DIMENSION, MedCPTEncoder, model_revision
 from backend.retrieval.records import Chunk, StoredPaper
 from backend.retrieval.vector_index import Vector, VectorIndex, clean_metadata
@@ -20,9 +24,6 @@ from ingestion.s04_build_store import BUILT_AT_KEY, STORE_FILENAME
 logger = logging.getLogger(__name__)
 
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-EMBEDDINGS_FILENAME = "embeddings.npy"
-IDS_FILENAME = "embedding_ids.json"
-MANIFEST_FILENAME = "embedding_manifest.json"
 CONSISTENCY_SAMPLE = 8
 MIN_COSINE = 0.999
 SMOKE_QUESTIONS = (
@@ -41,25 +42,6 @@ class Revisions(BaseModel):
     query: str
 
 
-class EmbeddingManifest(BaseModel):
-    article_model: str
-    article_revision: str
-    query_model: str
-    query_revision: str
-    dimension: int
-    chunk_count: int
-    store_built_at: str
-    device: str
-    batch_size: int
-    seconds: float
-
-
-class SavedEmbeddings(BaseModel, arbitrary_types_allowed=True):
-    embeddings: np.ndarray
-    ids: list[str]
-    manifest: EmbeddingManifest
-
-
 class ConsistencyResult(BaseModel):
     chunk_ids: list[str]
     cosines: list[float]
@@ -67,46 +49,6 @@ class ConsistencyResult(BaseModel):
     @property
     def passed(self) -> bool:
         return min(self.cosines, default=1.0) >= MIN_COSINE
-
-
-def _write_atomic(path: Path, write: Callable[[Path], None]) -> None:
-    tmp_path = path.with_name(f"{path.name}.tmp")
-    write(tmp_path)
-    tmp_path.replace(path)
-
-
-def save_embeddings(directory: Path, saved: SavedEmbeddings) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-
-    def write_array(path: Path) -> None:
-        with path.open("wb") as f:
-            np.save(f, saved.embeddings)
-
-    _write_atomic(directory / EMBEDDINGS_FILENAME, write_array)
-    _write_atomic(
-        directory / IDS_FILENAME,
-        lambda path: path.write_text(json.dumps(saved.ids), encoding="utf-8"),
-    )
-    # The manifest is written last: its presence marks the embeddings as complete.
-    _write_atomic(
-        directory / MANIFEST_FILENAME,
-        lambda path: path.write_text(saved.manifest.model_dump_json(indent=2), encoding="utf-8"),
-    )
-
-
-def load_embeddings(directory: Path) -> SavedEmbeddings | None:
-    paths = [directory / name for name in (EMBEDDINGS_FILENAME, IDS_FILENAME, MANIFEST_FILENAME)]
-    if not all(path.exists() for path in paths):
-        return None
-    try:
-        manifest = EmbeddingManifest.model_validate_json(paths[2].read_text(encoding="utf-8"))
-        ids = json.loads(paths[1].read_text(encoding="utf-8"))
-        embeddings = np.load(paths[0])
-    except (ValidationError, ValueError, OSError):
-        return None
-    if embeddings.shape != (len(ids), manifest.dimension) or len(ids) != manifest.chunk_count:
-        return None
-    return SavedEmbeddings(embeddings=embeddings, ids=ids, manifest=manifest)
 
 
 def is_current(

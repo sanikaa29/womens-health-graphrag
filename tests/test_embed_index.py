@@ -9,6 +9,7 @@ import pytest
 
 from backend.config import Settings
 from backend.retrieval.chunk_store import build_store
+from backend.retrieval.embedding_manifest import IDS_FILENAME, load_embeddings
 from backend.retrieval.encoders import EMBEDDING_DIMENSION
 from backend.retrieval.vector_index import VectorIndex, VectorIndexError
 from ingestion import s05_embed_index as s05
@@ -130,7 +131,7 @@ def test_first_run_embeds_saves_and_indexes(
     assert harness.client.created[0]["metric"] == "dotproduct"
     assert sorted(harness.stored) == ALL_CHUNKS
 
-    saved = s05.load_embeddings(harness.directory)
+    saved = load_embeddings(harness.directory)
     assert saved is not None
     assert saved.embeddings.shape == (6, EMBEDDING_DIMENSION)
     assert saved.embeddings.dtype == np.float32
@@ -227,7 +228,7 @@ def test_new_model_revision_re_embeds(
     assert harness.encoder.articles == [6, 6]
     assert len(harness.client.data.upserts) > upserts
     assert "embedding again" in capsys.readouterr().out
-    manifest = s05.load_embeddings(harness.directory).manifest
+    manifest = load_embeddings(harness.directory).manifest
     assert (manifest.article_revision, manifest.query_revision) == (
         revisions.article,
         revisions.query,
@@ -304,9 +305,9 @@ def test_store_without_build_time(harness: Harness) -> None:
 
 def test_unreadable_saved_embeddings_are_ignored(harness: Harness) -> None:
     run()
-    ids_path = harness.directory / s05.IDS_FILENAME
+    ids_path = harness.directory / IDS_FILENAME
     ids_path.write_text(json.dumps(["only-one"]), encoding="utf-8")
-    assert s05.load_embeddings(harness.directory) is None
+    assert load_embeddings(harness.directory) is None
 
     run()
 
