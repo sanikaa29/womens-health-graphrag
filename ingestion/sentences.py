@@ -14,6 +14,7 @@ ABBREVIATIONS = frozenset(
         "cf",
         "co",
         "corp",
+        "d.f",
         "dept",
         "dr",
         "e.g",

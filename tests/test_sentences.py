@@ -58,6 +58,12 @@ def test_scientific_text(text: str, expected: list[str]) -> None:
     assert split_sentences(text) == expected
 
 
+def test_degrees_of_freedom_stay_inside_the_sentence() -> None:
+    first = "DCI improved oocyte quality (chi2 = 7.347, d.f. = 1, p = .00672)."
+
+    assert split_sentences(f"{first} It was safe.") == [first, "It was safe."]
+
+
 def test_lowercase_continuation_is_not_a_boundary() -> None:
     assert split_sentences("Rates were 5 vs. 7 per cent. and were similar.") == [
         "Rates were 5 vs. 7 per cent. and were similar."
