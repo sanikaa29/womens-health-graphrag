@@ -14,6 +14,7 @@ from backend.retrieval.records import (
 )
 
 # Keeps IN (...) lists well under SQLite's bound-parameter limit.
+STORE_FILENAME = "chunk_store.sqlite"
 MAX_IDS_PER_QUERY = 500
 
 SCHEMA = """

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 
 from backend.config import PROJECT_ROOT, get_settings
-from backend.retrieval.chunk_store import ChunkStore, build_store
+from backend.retrieval.chunk_store import STORE_FILENAME, ChunkStore, build_store
 from backend.retrieval.records import (
     Chunk,
     Sentence,
@@ -34,7 +34,6 @@ RAW_DIR = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 PAPERS_FILENAME = "papers.jsonl"
 ENTITIES_FILENAME = "entities.jsonl"
-STORE_FILENAME = "chunk_store.sqlite"
 SUMMARY_KEY = "summary"
 BUILT_AT_KEY = "built_at"
 

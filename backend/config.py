@@ -10,6 +10,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = PROJECT_ROOT / "config"
 CONDITIONS_PATH = CONFIG_DIR / "conditions.yaml"
 EVIDENCE_WEIGHTS_PATH = CONFIG_DIR / "evidence_weights.yaml"
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 
 class Settings(BaseSettings):
@@ -31,6 +32,7 @@ class Settings(BaseSettings):
     embedding_device: Literal["auto", "mps", "cpu"] = "auto"
     embedding_batch_size: int = Field(default=32, gt=0)
     reranker_model: str = "ncbi/MedCPT-Cross-Encoder"
+    retrieval_min_score: float = 2.0
 
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
