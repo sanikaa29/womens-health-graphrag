@@ -2,7 +2,7 @@ VENV := .venv
 BIN := $(VENV)/bin
 TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
-.PHONY: setup lint format test check ingest-search ingest-metadata neo4j-up neo4j-down
+.PHONY: setup lint format test check ingest-search ingest-metadata ingest-entities neo4j-up neo4j-down
 
 # On machines that are neither macOS nor equipped with an NVIDIA GPU, the
 # CPU-only torch wheel is installed first; the pinned torch requirement is then
@@ -36,6 +36,9 @@ ingest-search:
 
 ingest-metadata:
 	$(BIN)/python -m ingestion.s02_fetch_metadata --condition pcos $(ARGS)
+
+ingest-entities:
+	$(BIN)/python -m ingestion.s03_fetch_entities --condition pcos $(ARGS)
 
 neo4j-up:
 	@docker info >/dev/null 2>&1 || { echo "Docker is not running: start Docker Desktop and retry"; exit 1; }
