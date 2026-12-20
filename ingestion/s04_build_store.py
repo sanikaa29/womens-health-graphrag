@@ -6,6 +6,7 @@ import statistics
 import sys
 from collections import Counter
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -35,6 +36,7 @@ PAPERS_FILENAME = "papers.jsonl"
 ENTITIES_FILENAME = "entities.jsonl"
 STORE_FILENAME = "chunk_store.sqlite"
 SUMMARY_KEY = "summary"
+BUILT_AT_KEY = "built_at"
 
 
 class StoreContents(BaseModel):
@@ -244,7 +246,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         chunks=contents.chunks,
         entities=contents.entities,
         relations=contents.relations,
-        info={SUMMARY_KEY: summary.model_dump_json(), "tokenizer": tokenizer},
+        info={
+            SUMMARY_KEY: summary.model_dump_json(),
+            "tokenizer": tokenizer,
+            BUILT_AT_KEY: datetime.now(UTC).isoformat(),
+        },
     )
     print(format_summary(summary))
     print(f"Saved the chunk store to {display_path(store_path)}")

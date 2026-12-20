@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -201,10 +202,23 @@ def test_new_papers_appear_after_rebuild(workspace: Path, tokenizer: CountingTok
         assert [c.chunk_id for c in store.get_chunks_for_paper("4")] == ["4:abstract:0"]
 
 
+def built_at(workspace: Path) -> datetime:
+    with ChunkStore(store_path(workspace)) as store:
+        return datetime.fromisoformat(store.build_info()[s04.BUILT_AT_KEY])
+
+
+def test_records_build_time(workspace: Path, tokenizer: CountingTokenizer) -> None:
+    before = datetime.now(UTC)
+    s04.main(["--condition", "pcos"])
+    assert before <= built_at(workspace) <= datetime.now(UTC)
+
+
 def test_force_rebuilds(workspace: Path, tokenizer: CountingTokenizer) -> None:
     s04.main(["--condition", "pcos"])
+    first = built_at(workspace)
     s04.main(["--condition", "pcos", "--force"])
     assert tokenizer.loads == 2
+    assert built_at(workspace) > first
 
 
 def test_unreadable_store_is_rebuilt(
