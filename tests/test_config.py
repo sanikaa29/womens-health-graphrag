@@ -14,6 +14,8 @@ ENV_KEYS = (
     "NCBI_EMAIL",
     "PINECONE_API_KEY",
     "PINECONE_INDEX",
+    "ARTICLE_ENCODER_MODEL",
+    "QUERY_ENCODER_MODEL",
     "NEO4J_URI",
     "NEO4J_USER",
     "NEO4J_PASSWORD",
@@ -41,6 +43,8 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
                 "NCBI_EMAIL=test@example.com",
                 "PINECONE_API_KEY=pinecone-test-key",
                 "PINECONE_INDEX=test-index",
+                "ARTICLE_ENCODER_MODEL=test/article-encoder",
+                "QUERY_ENCODER_MODEL=test/query-encoder",
                 "NEO4J_URI=bolt://neo4j.test:7687",
                 "NEO4J_USER=tester",
                 "NEO4J_PASSWORD=secret",
@@ -61,6 +65,8 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
     assert settings.ncbi_api_key.get_secret_value() == "ncbi-test-key"
     assert settings.ncbi_email == "test@example.com"
     assert settings.pinecone_index == "test-index"
+    assert settings.article_encoder_model == "test/article-encoder"
+    assert settings.query_encoder_model == "test/query-encoder"
     assert settings.neo4j_uri == "bolt://neo4j.test:7687"
     assert settings.neo4j_user == "tester"
     assert settings.neo4j_password is not None
@@ -74,6 +80,8 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
     settings = Settings(_env_file=None)
 
     assert settings.pinecone_index == "womens-health"
+    assert settings.article_encoder_model == "ncbi/MedCPT-Article-Encoder"
+    assert settings.query_encoder_model == "ncbi/MedCPT-Query-Encoder"
     assert settings.neo4j_uri == "bolt://localhost:7687"
     assert settings.ollama_model == "qwen3:8b"
     assert settings.gemini_model == "gemini-3.5-flash-lite"

@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     pinecone_api_key: SecretStr | None = None
     pinecone_index: str = "womens-health"
 
+    article_encoder_model: str = "ncbi/MedCPT-Article-Encoder"
+    query_encoder_model: str = "ncbi/MedCPT-Query-Encoder"
+
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: SecretStr | None = None
