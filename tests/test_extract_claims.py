@@ -275,3 +275,82 @@ def test_main_runs_a_sample_and_reports_failures(
     assert "prompt extract_claims_v2" in output
     runs = ClaimFiles(directory / "pcos").runs()
     assert {run.prompt_version for run in runs} == {"extract_claims_v2"}
+
+
+def quota_error() -> LLMError:
+    return LLMError("Gemini returned HTTP 429: quota exceeded", status_code=429)
+
+
+def many_papers(path: Path, count: int) -> list[str]:
+    pmids = [str(n) for n in range(1, count + 1)]
+    build_store(
+        path,
+        papers=[make_stored_paper(pmid) for pmid in pmids],
+        sentences=[s for p in pmids for s in make_sentences(p, [("RESULTS", RESULT)])],
+        chunks=[],
+        entities=[],
+        relations=[],
+        info={},
+    )
+    return pmids
+
+
+def quote_item(pmid: str) -> list[dict[str, object]]:
+    return [claim_item(pmid, 0, "Metformin reduced insulin resistance")]
+
+
+def test_stops_after_consecutive_quota_errors(tmp_path: Path) -> None:
+    pmids = many_papers(tmp_path / STORE_FILENAME, 8)
+    replies: dict[str, object] = {"1": quote_item("1")}
+    replies.update({pmid: quota_error() for pmid in pmids[1:]})
+    llm = FakeLLM(replies)
+
+    with ChunkStore(tmp_path / STORE_FILENAME) as store:
+        stats, files = run(llm, store, tmp_path, pmids)
+
+    assert stats.stopped_on_quota
+    assert (stats.processed, stats.failed) == (1, 5)
+    assert [call["pmid"] for call in llm.calls] == ["1", "2", "3", "4", "5", "6"]
+    assert files.finished("fake-model", PROMPT.id) == {"1"}
+
+
+def test_quota_errors_must_be_consecutive(tmp_path: Path) -> None:
+    pmids = many_papers(tmp_path / STORE_FILENAME, 9)
+    replies: dict[str, object] = {pmid: quota_error() for pmid in pmids}
+    replies["5"] = quote_item("5")
+    replies["7"] = LLMError("Gemini returned HTTP 503", status_code=503)
+
+    with ChunkStore(tmp_path / STORE_FILENAME) as store:
+        stats, _ = run(FakeLLM(replies), store, tmp_path, pmids)
+
+    assert not stats.stopped_on_quota
+    assert (stats.processed, stats.failed) == (1, 8)
+
+
+def test_rerun_after_a_quota_stop_continues_where_it_stopped(tmp_path: Path) -> None:
+    pmids = many_papers(tmp_path / STORE_FILENAME, 7)
+    with ChunkStore(tmp_path / STORE_FILENAME) as store:
+        run(FakeLLM({pmid: quota_error() for pmid in pmids}), store, tmp_path, pmids)
+        later = FakeLLM({pmid: quote_item(pmid) for pmid in pmids})
+        stats, files = run(later, store, tmp_path, pmids)
+
+    assert (stats.processed, stats.failed, stats.stopped_on_quota) == (7, 0, False)
+    assert files.finished("fake-model", PROMPT.id) == set(pmids)
+
+
+def test_main_explains_a_quota_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pmids = many_papers(tmp_path / "pcos" / STORE_FILENAME, 6)
+    llm = FakeLLM({pmid: quota_error() for pmid in pmids})
+    monkeypatch.setattr(s06, "PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(s06, "build_client", lambda _settings, _provider: llm)
+    monkeypatch.setattr(s06, "get_settings", lambda: Settings(_env_file=None))
+
+    code = s06.main(["--condition", "pcos"])
+
+    output = capsys.readouterr().out
+    assert code == 1
+    assert len(llm.calls) == 5
+    assert "quota is exhausted" in output
+    assert "re-run later" in output

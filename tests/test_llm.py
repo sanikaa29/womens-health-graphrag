@@ -314,3 +314,21 @@ def test_provider_argument_overrides_the_answer_provider() -> None:
     assert (llm.provider, llm.model) == ("ollama", "local-test")
     assert llm.generate("s", "p").text == "Local answer."
     assert session.calls[0]["url"] == "http://ollama.test:11434/api/chat"
+
+
+def test_errors_carry_the_http_status() -> None:
+    quota = FakeResponse(429, {"error": {"message": "quota exceeded"}})
+    with pytest.raises(LLMError) as raised:
+        client(FakeSession(quota, quota, quota)).generate("s", "p")
+    assert raised.value.status_code == 429
+
+    with pytest.raises(LLMError) as raised:
+        client(FakeSession(FakeResponse(400, {"error": "bad request"}))).generate("s", "p")
+    assert raised.value.status_code == 400
+
+
+def test_connection_errors_have_no_http_status() -> None:
+    error = requests.ConnectionError("refused")
+    with pytest.raises(LLMError) as raised:
+        client(FakeSession(error, error, error)).generate("s", "p")
+    assert raised.value.status_code is None

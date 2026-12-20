@@ -27,6 +27,8 @@ REJECTED_FILENAME = "rejected_claims.jsonl"
 RUNS_FILENAME = "claim_runs.jsonl"
 PROMPT_NAME = "extract_claims"
 PROJECT_LOGGERS = ("ingestion", "backend")
+QUOTA_STATUS = 429
+MAX_CONSECUTIVE_QUOTA_ERRORS = 5
 
 
 class ClaimRun(BaseModel):
@@ -171,6 +173,7 @@ class RunStats(BaseModel):
     processed: int
     failed: int
     removed_lines: int
+    stopped_on_quota: bool = False
 
 
 def run_extraction(
@@ -183,13 +186,17 @@ def run_extraction(
     prompt_version: str,
     clock: Callable[[], float] = time.perf_counter,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    max_quota_errors: int = MAX_CONSECUTIVE_QUOTA_ERRORS,
 ) -> RunStats:
+    """Extracts claims for each unfinished paper. Stops early after max_quota_errors papers in
+    a row fail with HTTP 429, since the rest would fail too until the quota resets."""
     removed = files.remove_unfinished()
     if removed:
         logger.info("Removed %d claim lines left by an interrupted run", removed)
     finished = files.finished(model, prompt_version)
     todo = [pmid for pmid in pmids if pmid not in finished]
-    processed = failed = 0
+    processed = failed = quota_errors = 0
+    stopped_on_quota = False
     for number, pmid in enumerate(todo, start=1):
         paper = store.get_paper(pmid)
         if paper is None:
@@ -214,7 +221,13 @@ def run_extraction(
                     finished_at=now(),
                 )
             )
+            is_quota = isinstance(error, LLMError) and error.status_code == QUOTA_STATUS
+            quota_errors = quota_errors + 1 if is_quota else 0
+            if quota_errors >= max_quota_errors:
+                stopped_on_quota = True
+                break
             continue
+        quota_errors = 0
         seconds = clock() - started
         processed += 1
         files.record_success(
@@ -248,6 +261,7 @@ def run_extraction(
         processed=processed,
         failed=failed,
         removed_lines=removed,
+        stopped_on_quota=stopped_on_quota,
     )
 
 
@@ -399,6 +413,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             prompt_version=prompt.id,
         )
     print(format_summary(stats, summarize(files, pmids, client.model, prompt.id)))
+    if stats.stopped_on_quota:
+        print(
+            f"Stopped after {MAX_CONSECUTIVE_QUOTA_ERRORS} quota errors (HTTP 429) in a row: "
+            "the provider quota is exhausted. Finished papers are kept; re-run later to continue."
+        )
     return 1 if stats.failed else 0
 
 

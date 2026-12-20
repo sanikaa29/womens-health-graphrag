@@ -30,6 +30,10 @@ ERROR_MESSAGE_MAX_CHARS = 200
 class LLMError(Exception):
     """An LLM request failed; the message is safe to show to API clients."""
 
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class TransientLLMError(LLMError):
     pass
@@ -139,8 +143,8 @@ class LLMClient:
             message = f"{name} returned HTTP {response.status_code}"
             message = f"{message}: {detail}" if detail else message
             if response.status_code in TRANSIENT_STATUS_CODES:
-                raise TransientLLMError(message)
-            raise LLMError(message)
+                raise TransientLLMError(message, status_code=response.status_code)
+            raise LLMError(message, status_code=response.status_code)
         try:
             return response.json()
         except ValueError as error:
