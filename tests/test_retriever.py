@@ -117,7 +117,7 @@ class FakeReranker:
     def score(self, question: str, documents: Sequence[tuple[str, str]]) -> np.ndarray:
         self.calls.append((question, list(documents)))
         by_text = {chunk_text(chunk_id): rerank for chunk_id, (_, rerank) in SCORES.items()}
-        return np.array([by_text[text] for _, text in documents], dtype=np.float32)
+        return np.array([by_text.get(text, 0.0) for _, text in documents], dtype=np.float32)
 
 
 class Setup:
@@ -463,3 +463,38 @@ def test_build_retriever_fails_when_the_reranker_is_not_cached(
     with pytest.raises(ModelNotCachedError, match="hf download test/cross"):
         build_retriever(settings, processed_dir=tmp_path)
     assert build_retriever(settings, rerank=False, processed_dir=tmp_path)._reranker is None
+
+
+def test_warm_up_runs_both_models(setup: Setup) -> None:
+    retriever = setup.retriever()
+    assert not retriever.models_loaded
+
+    retriever.warm_up()
+
+    assert retriever.models_loaded
+    assert setup.encoder.calls == [["warm up"]]
+    assert setup.reranker.calls == [("warm up", [("warm up", "warm up")])]
+
+
+def test_warm_up_without_reranker(setup: Setup) -> None:
+    retriever = setup.retriever(reranker=None)
+    retriever.warm_up()
+    assert retriever.models_loaded
+
+
+def test_checks_count_papers_and_vectors(setup: Setup) -> None:
+    retriever = setup.retriever()
+    assert retriever.check_store("pcos") == len(PAPERS)
+    assert retriever.check_index("pcos") == len(SCORES)
+
+
+def test_model_names_are_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = OfflineHub(monkeypatch)
+    hub.snapshots |= {("test/query", "q7abcdef123"), ("test/cross", "c3abcdef456")}
+    write_manifest(tmp_path / "pcos", "test/query", "q7abcdef123")
+    settings = Settings(_env_file=None, **SERVING_SETTINGS)
+
+    models = build_retriever(settings, processed_dir=tmp_path).models
+    assert (models.query_encoder, models.reranker) == ("test/query@q7abcde", "test/cross@c3abcde")
+    plain = build_retriever(settings, rerank=False, processed_dir=tmp_path).models
+    assert plain.reranker is None

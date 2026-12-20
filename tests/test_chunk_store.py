@@ -246,3 +246,7 @@ def test_rebuild_replaces_the_store(store_path: Path) -> None:
         assert store.get_paper("2") is None
         assert list(store.iter_chunks()) == []
     assert sorted(p.name for p in store_path.parent.iterdir()) == ["chunk_store.sqlite"]
+
+
+def test_paper_count(store: ChunkStore) -> None:
+    assert store.paper_count() == 2

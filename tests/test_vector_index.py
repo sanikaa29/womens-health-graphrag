@@ -271,3 +271,28 @@ def test_clean_metadata_drops_nulls() -> None:
         "pmid": "1",
         "weight": 0.0,
     }
+
+
+def test_ping_counts_vectors_in_one_request() -> None:
+    client = FakePinecone(existing={"womens-health": (DIMENSION, "dotproduct")})
+    index = make_index(client)
+    index.upsert([vector(1), vector(2)])
+    assert index.ping() == 2
+    assert make_index(client, namespace="empty").ping() == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (PineconeTimeoutError("timed out"), "Pinecone did not respond in time"),
+        (PineconeConnectionError("refused"), "Pinecone is unreachable"),
+        (ApiError("unavailable", 503), "Pinecone is unreachable"),
+    ],
+)
+def test_ping_does_not_retry(error: Exception, message: str) -> None:
+    client = FakePinecone(existing={"womens-health": (DIMENSION, "dotproduct")})
+    client.data.failures["stats"] = [error, error]
+
+    with pytest.raises(VectorIndexError, match=message):
+        make_index(client).ping()
+    assert len(client.data.failures["stats"]) == 1
