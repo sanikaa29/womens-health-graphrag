@@ -16,6 +16,8 @@ ENV_KEYS = (
     "PINECONE_INDEX",
     "ARTICLE_ENCODER_MODEL",
     "QUERY_ENCODER_MODEL",
+    "EMBEDDING_DEVICE",
+    "EMBEDDING_BATCH_SIZE",
     "NEO4J_URI",
     "NEO4J_USER",
     "NEO4J_PASSWORD",
@@ -45,6 +47,8 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
                 "PINECONE_INDEX=test-index",
                 "ARTICLE_ENCODER_MODEL=test/article-encoder",
                 "QUERY_ENCODER_MODEL=test/query-encoder",
+                "EMBEDDING_DEVICE=cpu",
+                "EMBEDDING_BATCH_SIZE=8",
                 "NEO4J_URI=bolt://neo4j.test:7687",
                 "NEO4J_USER=tester",
                 "NEO4J_PASSWORD=secret",
@@ -67,6 +71,8 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
     assert settings.pinecone_index == "test-index"
     assert settings.article_encoder_model == "test/article-encoder"
     assert settings.query_encoder_model == "test/query-encoder"
+    assert settings.embedding_device == "cpu"
+    assert settings.embedding_batch_size == 8
     assert settings.neo4j_uri == "bolt://neo4j.test:7687"
     assert settings.neo4j_user == "tester"
     assert settings.neo4j_password is not None
@@ -82,6 +88,8 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
     assert settings.pinecone_index == "womens-health"
     assert settings.article_encoder_model == "ncbi/MedCPT-Article-Encoder"
     assert settings.query_encoder_model == "ncbi/MedCPT-Query-Encoder"
+    assert settings.embedding_device == "auto"
+    assert settings.embedding_batch_size == 32
     assert settings.neo4j_uri == "bolt://localhost:7687"
     assert settings.ollama_model == "qwen3:8b"
     assert settings.gemini_model == "gemini-3.5-flash-lite"

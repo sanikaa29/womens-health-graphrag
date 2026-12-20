@@ -1,6 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr
@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     article_encoder_model: str = "ncbi/MedCPT-Article-Encoder"
     query_encoder_model: str = "ncbi/MedCPT-Query-Encoder"
+    embedding_device: Literal["auto", "mps", "cpu"] = "auto"
+    embedding_batch_size: int = Field(default=32, gt=0)
 
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"

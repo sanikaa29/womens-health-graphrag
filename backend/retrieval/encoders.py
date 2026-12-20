@@ -1,0 +1,177 @@
+import logging
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
+
+import numpy as np
+import torch
+from tqdm import tqdm
+
+from backend.config import Settings
+
+logger = logging.getLogger(__name__)
+
+EMBEDDING_DIMENSION = 768
+ARTICLE_MAX_LENGTH = 512
+QUERY_MAX_LENGTH = 64
+
+type DeviceSetting = Literal["auto", "mps", "cpu"]
+type ModelLoader = Callable[[str, str | None], tuple[Any, Any]]
+
+
+def resolve_device(setting: DeviceSetting) -> str:
+    mps_available = torch.backends.mps.is_available()
+    if setting == "auto":
+        return "mps" if mps_available else "cpu"
+    if setting == "mps" and not mps_available:
+        raise ValueError("EMBEDDING_DEVICE is mps, but MPS is not available on this machine")
+    return setting
+
+
+def load_pretrained(model_name: str, revision: str | None) -> tuple[Any, Any]:
+    from transformers import AutoModel, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
+    model = AutoModel.from_pretrained(model_name, revision=revision)
+    return tokenizer, model
+
+
+def model_revision(model_name: str) -> str:
+    """Returns the commit hash that the Hugging Face Hub currently serves for model_name."""
+    from huggingface_hub import HfApi
+
+    sha = HfApi().model_info(model_name).sha
+    if not sha:
+        raise ValueError(f"the Hugging Face Hub returned no revision for {model_name}")
+    return sha
+
+
+def _is_out_of_memory(error: Exception) -> bool:
+    return isinstance(error, torch.OutOfMemoryError) or "out of memory" in str(error).lower()
+
+
+class _Side:
+    def __init__(
+        self, model_name: str, revision: str | None, max_length: int, loader: ModelLoader
+    ) -> None:
+        self.model_name = model_name
+        self.revision = revision
+        self.max_length = max_length
+        self._loader = loader
+        self._loaded: tuple[Any, Any] | None = None
+
+    def load(self, device: str) -> tuple[Any, Any]:
+        if self._loaded is None:
+            tokenizer, model = self._loader(self.model_name, self.revision)
+            model.to(device)
+            model.eval()
+            self._loaded = (tokenizer, model)
+        return self._loaded
+
+
+class MedCPTEncoder:
+    """MedCPT article and query encoders. Embeddings are the raw [CLS] vectors, which MedCPT
+    is trained to compare by inner product, so they are not normalized."""
+
+    def __init__(
+        self,
+        *,
+        article_model: str,
+        query_model: str,
+        article_revision: str | None = None,
+        query_revision: str | None = None,
+        device: DeviceSetting = "auto",
+        batch_size: int = 32,
+        loader: ModelLoader = load_pretrained,
+    ) -> None:
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1")
+        self.device = resolve_device(device)
+        self.batch_size = batch_size
+        self._article = _Side(article_model, article_revision, ARTICLE_MAX_LENGTH, loader)
+        self._query = _Side(query_model, query_revision, QUERY_MAX_LENGTH, loader)
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Settings,
+        *,
+        article_revision: str | None = None,
+        query_revision: str | None = None,
+        device: DeviceSetting | None = None,
+        loader: ModelLoader = load_pretrained,
+    ) -> "MedCPTEncoder":
+        return cls(
+            article_model=settings.article_encoder_model,
+            query_model=settings.query_encoder_model,
+            article_revision=article_revision,
+            query_revision=query_revision,
+            device=device or settings.embedding_device,
+            batch_size=settings.embedding_batch_size,
+            loader=loader,
+        )
+
+    def encode_articles(
+        self, pairs: Sequence[tuple[str, str]], *, progress: bool = False
+    ) -> np.ndarray:
+        """Encodes (title, text) pairs, the way MedCPT's article encoder was trained."""
+        return self._encode(self._article, pairs, progress)
+
+    def encode_queries(self, queries: Sequence[str]) -> np.ndarray:
+        return self._encode(self._query, queries, progress=False)
+
+    def _forward(self, side: _Side, batch: Sequence[Any]) -> np.ndarray:
+        tokenizer, model = side.load(self.device)
+        if side is self._article:
+            titles = [title for title, _ in batch]
+            texts = [text for _, text in batch]
+            encoded = tokenizer(
+                titles,
+                texts,
+                truncation=True,
+                padding=True,
+                max_length=side.max_length,
+                return_tensors="pt",
+            )
+        else:
+            encoded = tokenizer(
+                list(batch),
+                truncation=True,
+                padding=True,
+                max_length=side.max_length,
+                return_tensors="pt",
+            )
+        encoded = {key: value.to(self.device) for key, value in encoded.items()}
+        with torch.inference_mode():
+            output = model(**encoded).last_hidden_state[:, 0, :]
+        return output.float().cpu().numpy()
+
+    def _release_memory(self) -> None:
+        if self.device == "mps":
+            torch.mps.empty_cache()
+
+    def _encode(self, side: _Side, inputs: Sequence[Any], progress: bool) -> np.ndarray:
+        parts: list[np.ndarray] = []
+        start = 0
+        with tqdm(total=len(inputs), desc="embedding", unit="chunk", disable=not progress) as bar:
+            while start < len(inputs):
+                batch = inputs[start : start + self.batch_size]
+                try:
+                    parts.append(self._forward(side, batch))
+                except (torch.OutOfMemoryError, RuntimeError) as error:
+                    if not _is_out_of_memory(error) or self.batch_size == 1:
+                        raise
+                    self._release_memory()
+                    self.batch_size = max(self.batch_size // 2, 1)
+                    logger.warning("out of memory: retrying with batch size %d", self.batch_size)
+                    continue
+                start += len(batch)
+                bar.update(len(batch))
+        if not parts:
+            return np.empty((0, EMBEDDING_DIMENSION), dtype=np.float32)
+        embeddings = np.concatenate(parts).astype(np.float32, copy=False)
+        if embeddings.shape[1] != EMBEDDING_DIMENSION:
+            raise ValueError(
+                f"{side.model_name} produced {embeddings.shape[1]}-dimensional embeddings, "
+                f"expected {EMBEDDING_DIMENSION}"
+            )
+        return embeddings
