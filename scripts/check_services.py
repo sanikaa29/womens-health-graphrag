@@ -34,8 +34,8 @@ OLLAMA = "Ollama"
 GEMINI = "Gemini"
 LANGSMITH = "LangSmith"
 
-# Ollama is skipped, and so cannot fail, unless it is the answer provider.
-REQUIRED_CHECKS = frozenset({NEO4J, PINECONE, NCBI, PUBTATOR, OLLAMA})
+ALWAYS_REQUIRED = frozenset({NEO4J, PINECONE, NCBI, PUBTATOR})
+PROVIDER_CHECKS = {"gemini": GEMINI, "ollama": OLLAMA}
 
 
 class Status(StrEnum):
@@ -351,6 +351,8 @@ def _gemini_error_message(response: requests.Response, api_key: str) -> str:
 
 def check_gemini(settings: Settings) -> CheckResult:
     if settings.google_api_key is None:
+        if settings.answer_llm_provider == "gemini":
+            return _missing(GEMINI, "GOOGLE_API_KEY")
         return CheckResult(name=GEMINI, status=Status.SKIP, detail="GOOGLE_API_KEY not set")
     if not settings.gemini_model:
         return _missing(GEMINI, "GEMINI_MODEL")
@@ -462,8 +464,13 @@ def run_checks(
     return results
 
 
-def exit_code(results: list[CheckResult]) -> int:
-    failed = any(r.status is Status.FAIL and r.name in REQUIRED_CHECKS for r in results)
+def required_checks(settings: Settings) -> frozenset[str]:
+    """The core services plus the configured answer provider; other checks are informational."""
+    return ALWAYS_REQUIRED | {PROVIDER_CHECKS[settings.answer_llm_provider]}
+
+
+def exit_code(results: list[CheckResult], required: frozenset[str]) -> int:
+    failed = any(r.status is Status.FAIL and r.name in required for r in results)
     return 1 if failed else 0
 
 
@@ -489,9 +496,10 @@ def format_table(results: list[CheckResult]) -> str:
 
 
 def main() -> int:
-    results = run_checks(get_settings())
+    settings = get_settings()
+    results = run_checks(settings)
     print(format_table(results))
-    return exit_code(results)
+    return exit_code(results, required_checks(settings))
 
 
 if __name__ == "__main__":

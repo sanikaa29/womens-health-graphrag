@@ -64,7 +64,7 @@ make api                # serve the API on http://localhost:8000
 Notes:
 
 - All configuration lives in `.env`; `.env.example` lists every setting with its default.
-- `make check` reports each service as PASS, FAIL or SKIP and fails only when a required service fails. Ollama is required only when `ANSWER_LLM_PROVIDER=ollama`; otherwise it is skipped.
+- `make check` reports each service as PASS, FAIL or SKIP and fails only when a required service fails. Neo4j, Pinecone, NCBI and PubTator3 are always required, as is the answer provider set by `ANSWER_LLM_PROVIDER`: Gemini when it is `gemini`, Ollama when it is `ollama`. When Gemini is not the provider its check is informational; when Ollama is not the provider it is skipped.
 - The first `make index` downloads the MedCPT article and query encoders from Hugging Face, and the first search needs the cross-encoder, which can be fetched with `hf download ncbi/MedCPT-Cross-Encoder`.
 - Answer costs are reported from token counts; set `LLM_INPUT_PRICE_PER_M` and `LLM_OUTPUT_PRICE_PER_M` to your provider's prices per million tokens (both default to 0).
 

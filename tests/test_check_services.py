@@ -385,23 +385,23 @@ def test_ollama_is_skipped_when_it_is_not_the_answer_provider(http: HttpRecorder
 def test_ollama_down_does_not_fail_when_gemini_answers(http: HttpRecorder) -> None:
     http.on("/api/tags", raising(requests.ConnectionError("refused")))
 
-    results = cs.run_checks(
-        make_settings(answer_llm_provider="gemini"), {cs.OLLAMA: cs.check_ollama}
-    )
+    settings = make_settings(answer_llm_provider="gemini")
+
+    results = cs.run_checks(settings, {cs.OLLAMA: cs.check_ollama})
 
     assert results[0].status is Status.SKIP
-    assert cs.exit_code(results) == 0
+    assert cs.exit_code(results, cs.required_checks(settings)) == 0
 
 
 def test_ollama_down_fails_when_it_answers(http: HttpRecorder) -> None:
     http.on("/api/tags", raising(requests.ConnectionError("refused")))
 
-    results = cs.run_checks(
-        make_settings(answer_llm_provider="ollama"), {cs.OLLAMA: cs.check_ollama}
-    )
+    settings = make_settings(answer_llm_provider="ollama")
+
+    results = cs.run_checks(settings, {cs.OLLAMA: cs.check_ollama})
 
     assert results[0].status is Status.FAIL
-    assert cs.exit_code(results) == 1
+    assert cs.exit_code(results, cs.required_checks(settings)) == 1
 
 
 def test_ollama_untagged_model_matches_latest(http: HttpRecorder) -> None:
@@ -455,11 +455,42 @@ def test_ollama_generate_failure(http: HttpRecorder, handler: Any, expected: str
 # Gemini
 
 
-def test_gemini_skipped_without_key(http: HttpRecorder) -> None:
-    result = cs.check_gemini(make_settings(google_api_key=None))
+def test_gemini_skipped_without_key_when_ollama_answers(http: HttpRecorder) -> None:
+    result = cs.check_gemini(make_settings(google_api_key=None, answer_llm_provider="ollama"))
 
     assert result.status is Status.SKIP
     assert http.calls == []
+
+
+def test_gemini_missing_key_fails_when_it_answers(http: HttpRecorder) -> None:
+    settings = make_settings(google_api_key=None, answer_llm_provider="gemini")
+
+    results = cs.run_checks(settings, {cs.GEMINI: cs.check_gemini})
+
+    assert results[0].status is Status.FAIL
+    assert results[0].detail == "set GOOGLE_API_KEY in .env"
+    assert cs.exit_code(results, cs.required_checks(settings)) == 1
+    assert http.calls == []
+
+
+def test_gemini_down_fails_when_it_answers(http: HttpRecorder) -> None:
+    http.on(":generateContent", raising(requests.ConnectionError("refused")))
+    settings = make_settings(answer_llm_provider="gemini")
+
+    results = cs.run_checks(settings, {cs.GEMINI: cs.check_gemini})
+
+    assert results[0].status is Status.FAIL
+    assert cs.exit_code(results, cs.required_checks(settings)) == 1
+
+
+def test_gemini_down_does_not_fail_when_ollama_answers(http: HttpRecorder) -> None:
+    http.on(":generateContent", raising(requests.ConnectionError("refused")))
+    settings = make_settings(answer_llm_provider="ollama")
+
+    results = cs.run_checks(settings, {cs.GEMINI: cs.check_gemini})
+
+    assert results[0].status is Status.FAIL
+    assert cs.exit_code(results, cs.required_checks(settings)) == 0
 
 
 def test_gemini_missing_model() -> None:
@@ -572,25 +603,42 @@ def all_results(status: Status) -> list[CheckResult]:
     return [result(name, status) for name in cs.CHECKS]
 
 
-@pytest.mark.parametrize("name", sorted(cs.REQUIRED_CHECKS))
-def test_exit_code_fails_on_required_check(name: str) -> None:
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [
+        ("gemini", {cs.NEO4J, cs.PINECONE, cs.NCBI, cs.PUBTATOR, cs.GEMINI}),
+        ("ollama", {cs.NEO4J, cs.PINECONE, cs.NCBI, cs.PUBTATOR, cs.OLLAMA}),
+    ],
+)
+def test_required_checks_include_the_answer_provider(provider: str, expected: set[str]) -> None:
+    assert cs.required_checks(make_settings(answer_llm_provider=provider)) == expected
+
+
+@pytest.mark.parametrize("provider", ["gemini", "ollama"])
+def test_exit_code_fails_on_required_check(provider: str) -> None:
+    required = cs.required_checks(make_settings(answer_llm_provider=provider))
+    for name in required:
+        results = [result(n, Status.FAIL if n == name else Status.PASS) for n in cs.CHECKS]
+
+        assert cs.exit_code(results, required) == 1, name
+
+
+@pytest.mark.parametrize(
+    ("provider", "name"),
+    [("gemini", cs.OLLAMA), ("gemini", cs.LANGSMITH), ("ollama", cs.GEMINI)],
+)
+def test_exit_code_ignores_optional_failures(provider: str, name: str) -> None:
+    required = cs.required_checks(make_settings(answer_llm_provider=provider))
     results = [result(n, Status.FAIL if n == name else Status.PASS) for n in cs.CHECKS]
 
-    assert cs.exit_code(results) == 1
-
-
-@pytest.mark.parametrize("name", [cs.GEMINI, cs.LANGSMITH])
-def test_exit_code_ignores_optional_failures(name: str) -> None:
-    results = [result(n, Status.FAIL if n == name else Status.PASS) for n in cs.CHECKS]
-
-    assert cs.exit_code(results) == 0
+    assert cs.exit_code(results, required) == 0
 
 
 def test_exit_code_passes_with_skips() -> None:
     results = all_results(Status.PASS)
     results[-1] = result(cs.LANGSMITH, Status.SKIP)
 
-    assert cs.exit_code(results) == 0
+    assert cs.exit_code(results, cs.required_checks(make_settings())) == 0
 
 
 def test_run_checks_reports_unexpected_errors_by_type() -> None:
