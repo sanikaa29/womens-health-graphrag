@@ -261,3 +261,56 @@ def test_response_that_is_not_json() -> None:
 def test_gemini_needs_a_key() -> None:
     with pytest.raises(LLMError, match="GOOGLE_API_KEY"):
         LLMClient(settings(google_api_key=None), session=FakeSession())
+
+
+SCHEMA = {"type": "object", "properties": {"claims": {"type": "array"}}, "required": ["claims"]}
+
+
+def test_gemini_json_output_request() -> None:
+    session = FakeSession(gemini_reply('{"claims": []}'))
+
+    result = client(session).generate("s", "p", json_schema=SCHEMA, max_output_tokens=4096)
+
+    config = session.calls[0]["json"]["generationConfig"]
+    assert config["responseMimeType"] == "application/json"
+    assert config["responseJsonSchema"] == SCHEMA
+    assert config["maxOutputTokens"] == 4096
+    assert config["thinkingConfig"] == {"thinkingLevel": GEMINI_THINKING_LEVEL}
+    assert result.text == '{"claims": []}'
+
+
+def test_ollama_json_output_request() -> None:
+    session = FakeSession(ollama_reply('{"claims": []}'))
+
+    client(session, answer_llm_provider="ollama").generate(
+        "s", "p", json_schema=SCHEMA, max_output_tokens=4096
+    )
+
+    body = session.calls[0]["json"]
+    assert body["format"] == SCHEMA
+    assert body["options"] == {"temperature": 0, "num_predict": 4096}
+    assert body["think"] is False
+
+
+def test_plain_requests_ask_for_no_json() -> None:
+    gemini, ollama = FakeSession(gemini_reply()), FakeSession(ollama_reply())
+
+    client(gemini).generate("s", "p")
+    client(ollama, answer_llm_provider="ollama").generate("s", "p")
+
+    assert "responseMimeType" not in gemini.calls[0]["json"]["generationConfig"]
+    assert "format" not in ollama.calls[0]["json"]
+
+
+def test_provider_argument_overrides_the_answer_provider() -> None:
+    session = FakeSession(ollama_reply())
+
+    llm = LLMClient(
+        settings(answer_llm_provider="gemini", google_api_key=None),
+        provider="ollama",
+        session=session,
+    )
+
+    assert (llm.provider, llm.model) == ("ollama", "local-test")
+    assert llm.generate("s", "p").text == "Local answer."
+    assert session.calls[0]["url"] == "http://ollama.test:11434/api/chat"
