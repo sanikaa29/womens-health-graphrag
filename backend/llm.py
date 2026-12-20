@@ -1,7 +1,7 @@
 import logging
 import time
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import requests
 from pydantic import BaseModel
@@ -53,18 +53,24 @@ class Session(Protocol):
     def post(self, url: str, **kwargs: Any) -> requests.Response: ...
 
 
+Provider = Literal["gemini", "ollama"]
+
+
 class LLMClient:
-    """Answers a system and user prompt with Gemini or a local Ollama model, at temperature 0."""
+    """Answers a system and user prompt with Gemini or a local Ollama model, at temperature 0.
+
+    The provider defaults to ANSWER_LLM_PROVIDER."""
 
     def __init__(
         self,
         settings: Settings,
         *,
+        provider: Provider | None = None,
         session: Session | None = None,
         sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
-        self.provider = settings.answer_llm_provider
+        self.provider = provider or settings.answer_llm_provider
         if self.provider == "gemini":
             if settings.google_api_key is None:
                 raise LLMError("GOOGLE_API_KEY is not set in .env")
@@ -88,10 +94,20 @@ class LLMClient:
             **({"sleep": sleep} if sleep is not None else {}),
         )
 
-    def generate(self, system: str, prompt: str) -> LLMResult:
+    def generate(
+        self,
+        system: str,
+        prompt: str,
+        *,
+        json_schema: dict[str, Any] | None = None,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
+    ) -> LLMResult:
+        """With json_schema, the provider is asked for JSON that follows the schema."""
         started = self._clock()
         request = self._gemini if self.provider == "gemini" else self._ollama
-        text, input_tokens, output_tokens, finish_reason = self._retrying(request, system, prompt)
+        text, input_tokens, output_tokens, finish_reason = self._retrying(
+            request, system, prompt, json_schema, max_output_tokens
+        )
         input_price, output_price = self._prices
         return LLMResult(
             text=text,
@@ -130,15 +146,25 @@ class LLMClient:
         except ValueError as error:
             raise LLMError(f"{name} returned a response that is not JSON") from error
 
-    def _gemini(self, system: str, prompt: str) -> tuple[str, int, int, str | None]:
+    def _gemini(
+        self,
+        system: str,
+        prompt: str,
+        json_schema: dict[str, Any] | None,
+        max_output_tokens: int,
+    ) -> tuple[str, int, int, str | None]:
+        config: dict[str, Any] = {
+            "temperature": 0,
+            "maxOutputTokens": max_output_tokens,
+            "thinkingConfig": {"thinkingLevel": GEMINI_THINKING_LEVEL},
+        }
+        if json_schema is not None:
+            config["responseMimeType"] = "application/json"
+            config["responseJsonSchema"] = json_schema
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0,
-                "maxOutputTokens": MAX_OUTPUT_TOKENS,
-                "thinkingConfig": {"thinkingLevel": GEMINI_THINKING_LEVEL},
-            },
+            "generationConfig": config,
         }
         data = self._post(
             f"{GEMINI_API_URL}/{self.model}:generateContent",
@@ -162,8 +188,14 @@ class LLMClient:
         output_tokens = usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0)
         return text.strip(), usage.get("promptTokenCount", 0), output_tokens, finish_reason
 
-    def _ollama(self, system: str, prompt: str) -> tuple[str, int, int, str | None]:
-        body = {
+    def _ollama(
+        self,
+        system: str,
+        prompt: str,
+        json_schema: dict[str, Any] | None,
+        max_output_tokens: int,
+    ) -> tuple[str, int, int, str | None]:
+        body: dict[str, Any] = {
             "model": self.model,
             "messages": [
                 {"role": "system", "content": system},
@@ -171,8 +203,10 @@ class LLMClient:
             ],
             "stream": False,
             "think": False,
-            "options": {"temperature": 0, "num_predict": MAX_OUTPUT_TOKENS},
+            "options": {"temperature": 0, "num_predict": max_output_tokens},
         }
+        if json_schema is not None:
+            body["format"] = json_schema
         data = self._post(f"{self._ollama_url}/api/chat", "Ollama", json=body)
         text = (data.get("message") or {}).get("content", "")
         if not text.strip():
