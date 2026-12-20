@@ -34,6 +34,7 @@ OLLAMA = "Ollama"
 GEMINI = "Gemini"
 LANGSMITH = "LangSmith"
 
+# Ollama is skipped, and so cannot fail, unless it is the answer provider.
 REQUIRED_CHECKS = frozenset({NEO4J, PINECONE, NCBI, PUBTATOR, OLLAMA})
 
 
@@ -263,6 +264,13 @@ def _model_pulled(model: str, available: set[str]) -> bool:
 
 
 def check_ollama(settings: Settings) -> CheckResult:
+    # Ollama is required only when it answers questions; otherwise it is not contacted.
+    if settings.answer_llm_provider != "ollama":
+        return CheckResult(
+            name=OLLAMA,
+            status=Status.SKIP,
+            detail=f"not used: ANSWER_LLM_PROVIDER is {settings.answer_llm_provider}",
+        )
     base_url = settings.ollama_base_url.rstrip("/")
     model = settings.ollama_model
     start = perf_counter()

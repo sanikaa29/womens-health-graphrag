@@ -29,6 +29,7 @@ ENV_KEYS = (
     "NEO4J_PASSWORD",
     "OLLAMA_BASE_URL",
     "OLLAMA_MODEL",
+    "ANSWER_LLM_PROVIDER",
     "GOOGLE_API_KEY",
     "GEMINI_MODEL",
     "LANGSMITH_API_KEY",
@@ -361,7 +362,7 @@ def test_ollama_pass(http: HttpRecorder) -> None:
     http.on("/api/tags", FakeResponse(200, TAGS))
     http.on("/api/generate", FakeResponse(200, {"response": "OK", "done": True}))
 
-    result = cs.check_ollama(make_settings())
+    result = cs.check_ollama(make_settings(answer_llm_provider="ollama"))
 
     assert result.status is Status.PASS
     assert "'OK'" in result.detail
@@ -373,11 +374,43 @@ def test_ollama_pass(http: HttpRecorder) -> None:
     assert http.calls[0]["timeout"] == cs.TIMEOUT_S
 
 
+def test_ollama_is_skipped_when_it_is_not_the_answer_provider(http: HttpRecorder) -> None:
+    result = cs.check_ollama(make_settings(answer_llm_provider="gemini"))
+
+    assert result.status is Status.SKIP
+    assert result.detail == "not used: ANSWER_LLM_PROVIDER is gemini"
+    assert http.calls == []
+
+
+def test_ollama_down_does_not_fail_when_gemini_answers(http: HttpRecorder) -> None:
+    http.on("/api/tags", raising(requests.ConnectionError("refused")))
+
+    results = cs.run_checks(
+        make_settings(answer_llm_provider="gemini"), {cs.OLLAMA: cs.check_ollama}
+    )
+
+    assert results[0].status is Status.SKIP
+    assert cs.exit_code(results) == 0
+
+
+def test_ollama_down_fails_when_it_answers(http: HttpRecorder) -> None:
+    http.on("/api/tags", raising(requests.ConnectionError("refused")))
+
+    results = cs.run_checks(
+        make_settings(answer_llm_provider="ollama"), {cs.OLLAMA: cs.check_ollama}
+    )
+
+    assert results[0].status is Status.FAIL
+    assert cs.exit_code(results) == 1
+
+
 def test_ollama_untagged_model_matches_latest(http: HttpRecorder) -> None:
     http.on("/api/tags", FakeResponse(200, TAGS))
     http.on("/api/generate", FakeResponse(200, {"response": "OK"}))
 
-    result = cs.check_ollama(make_settings(ollama_model="nomic-embed-text"))
+    result = cs.check_ollama(
+        make_settings(answer_llm_provider="ollama", ollama_model="nomic-embed-text")
+    )
 
     assert result.status is Status.PASS
 
@@ -385,7 +418,7 @@ def test_ollama_untagged_model_matches_latest(http: HttpRecorder) -> None:
 def test_ollama_not_running_fails(http: HttpRecorder) -> None:
     http.on("/api/tags", raising(requests.ConnectionError("refused")))
 
-    result = cs.check_ollama(make_settings())
+    result = cs.check_ollama(make_settings(answer_llm_provider="ollama"))
 
     assert result.status is Status.FAIL
     assert "open the Ollama app" in result.detail
@@ -394,7 +427,7 @@ def test_ollama_not_running_fails(http: HttpRecorder) -> None:
 def test_ollama_model_not_pulled_fails(http: HttpRecorder) -> None:
     http.on("/api/tags", FakeResponse(200, {"models": [{"name": "other:7b"}]}))
 
-    result = cs.check_ollama(make_settings())
+    result = cs.check_ollama(make_settings(answer_llm_provider="ollama"))
 
     assert result.status is Status.FAIL
     assert result.detail == "model qwen3:8b not pulled: run ollama pull qwen3:8b"
@@ -413,7 +446,7 @@ def test_ollama_generate_failure(http: HttpRecorder, handler: Any, expected: str
     http.on("/api/tags", FakeResponse(200, TAGS))
     http.on("/api/generate", handler)
 
-    result = cs.check_ollama(make_settings())
+    result = cs.check_ollama(make_settings(answer_llm_provider="ollama"))
 
     assert result.status is Status.FAIL
     assert expected in result.detail
