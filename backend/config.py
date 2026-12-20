@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     llm_input_price_per_m: float = Field(default=0.0, ge=0)
     llm_output_price_per_m: float = Field(default=0.0, ge=0)
 
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
+
     langsmith_api_key: SecretStr | None = None
     langsmith_tracing: bool = False
 

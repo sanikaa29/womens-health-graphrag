@@ -36,6 +36,7 @@ ENV_KEYS = (
     "LLM_READ_TIMEOUT",
     "LLM_INPUT_PRICE_PER_M",
     "LLM_OUTPUT_PRICE_PER_M",
+    "CORS_ORIGINS",
     "LANGSMITH_API_KEY",
     "LANGSMITH_TRACING",
 )
@@ -195,6 +196,7 @@ def test_answer_settings_from_env_file(tmp_path: Path, clean_env: None) -> None:
                 "LLM_READ_TIMEOUT=90",
                 "LLM_INPUT_PRICE_PER_M=0.1",
                 "LLM_OUTPUT_PRICE_PER_M=0.4",
+                'CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173"]',
             ]
         ),
         encoding="utf-8",
@@ -206,6 +208,7 @@ def test_answer_settings_from_env_file(tmp_path: Path, clean_env: None) -> None:
     assert settings.answer_prompt_version == "v2"
     assert (settings.llm_connect_timeout, settings.llm_read_timeout) == (2.0, 90.0)
     assert (settings.llm_input_price_per_m, settings.llm_output_price_per_m) == (0.1, 0.4)
+    assert settings.cors_origins == ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
 def test_answer_settings_defaults(clean_env: None) -> None:
@@ -215,6 +218,7 @@ def test_answer_settings_defaults(clean_env: None) -> None:
     assert settings.answer_prompt_version == "v1"
     assert (settings.llm_connect_timeout, settings.llm_read_timeout) == (5.0, 60.0)
     assert (settings.llm_input_price_per_m, settings.llm_output_price_per_m) == (0.0, 0.0)
+    assert settings.cors_origins == ["http://localhost:5173"]
 
 
 @pytest.mark.parametrize(

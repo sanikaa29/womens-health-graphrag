@@ -2,7 +2,7 @@ VENV := .venv
 BIN := $(VENV)/bin
 TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
-.PHONY: setup lint format test check ingest ingest-search ingest-metadata ingest-entities ingest-store index neo4j-up neo4j-down
+.PHONY: setup lint format test check ingest ingest-search ingest-metadata ingest-entities ingest-store index api neo4j-up neo4j-down
 
 # On machines that are neither macOS nor equipped with an NVIDIA GPU, the
 # CPU-only torch wheel is installed first; the pinned torch requirement is then
@@ -45,6 +45,9 @@ ingest-store:
 
 index:
 	$(BIN)/python -m ingestion.s05_embed_index --condition pcos $(ARGS)
+
+api:
+	$(BIN)/uvicorn backend.main:app --reload --reload-dir backend --port 8000
 
 ingest:
 	$(MAKE) ingest-search
