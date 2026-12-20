@@ -6,6 +6,7 @@ import pytest
 
 import ingestion.s06_extract_claims as s06
 from backend.claims.extractor import ClaimExtractor
+from backend.config import Settings
 from backend.llm import LLMError
 from backend.prompts.loader import Prompt
 from backend.retrieval.chunk_store import STORE_FILENAME, ChunkStore, build_store
@@ -263,6 +264,7 @@ def test_main_runs_a_sample_and_reports_failures(
 
     monkeypatch.setattr(s06, "PROCESSED_DIR", directory)
     monkeypatch.setattr(s06, "build_client", fake_client)
+    monkeypatch.setattr(s06, "get_settings", lambda: Settings(_env_file=None))
 
     code = s06.main(["--condition", "pcos", "--provider", "ollama", "--limit", "3"])
 
@@ -270,4 +272,6 @@ def test_main_runs_a_sample_and_reports_failures(
     assert providers == ["ollama"]
     output = capsys.readouterr().out
     assert "This run: 2 papers extracted, 1 failed, 0 already finished" in output
-    assert (directory / "pcos" / "claim_runs.jsonl").is_file()
+    assert "prompt extract_claims_v2" in output
+    runs = ClaimFiles(directory / "pcos").runs()
+    assert {run.prompt_version for run in runs} == {"extract_claims_v2"}

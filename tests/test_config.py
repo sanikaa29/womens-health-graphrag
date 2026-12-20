@@ -37,6 +37,7 @@ ENV_KEYS = (
     "LLM_INPUT_PRICE_PER_M",
     "LLM_OUTPUT_PRICE_PER_M",
     "EXTRACTION_LLM_PROVIDER",
+    "EXTRACTION_PROMPT_VERSION",
     "EXTRACTION_LLM_READ_TIMEOUT",
     "CORS_ORIGINS",
     "LANGSMITH_API_KEY",
@@ -75,6 +76,7 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
                 "GOOGLE_API_KEY=google-test-key",
                 "GEMINI_MODEL=gemini-test",
                 "EXTRACTION_LLM_PROVIDER=ollama",
+                "EXTRACTION_PROMPT_VERSION=v1",
                 "EXTRACTION_LLM_READ_TIMEOUT=600",
                 "LANGSMITH_API_KEY=langsmith-test-key",
                 "LANGSMITH_TRACING=true",
@@ -103,6 +105,7 @@ def test_settings_load_from_env_file(tmp_path: Path, clean_env: None) -> None:
     assert settings.ollama_model == "test-model"
     assert settings.gemini_model == "gemini-test"
     assert settings.extraction_llm_provider == "ollama"
+    assert settings.extraction_prompt_version == "v1"
     assert settings.extraction_llm_read_timeout == 600.0
     assert settings.langsmith_tracing is True
 
@@ -122,6 +125,7 @@ def test_settings_defaults_without_env_file(clean_env: None) -> None:
     assert settings.ollama_model == "qwen3:8b"
     assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.extraction_llm_provider == "gemini"
+    assert settings.extraction_prompt_version == "v2"
     assert settings.extraction_llm_read_timeout == 300.0
     assert settings.ncbi_api_key is None
     assert settings.langsmith_tracing is False

@@ -26,7 +26,6 @@ CLAIMS_FILENAME = "claims.jsonl"
 REJECTED_FILENAME = "rejected_claims.jsonl"
 RUNS_FILENAME = "claim_runs.jsonl"
 PROMPT_NAME = "extract_claims"
-PROMPT_VERSION = "v1"
 PROJECT_LOGGERS = ("ingestion", "backend")
 
 
@@ -385,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         client = build_client(settings, provider)
     except LLMError as error:
         raise SystemExit(str(error)) from error
-    prompt = load_prompt(PROMPT_NAME, PROMPT_VERSION)
+    prompt = load_prompt(PROMPT_NAME, settings.extraction_prompt_version)
     files = ClaimFiles(directory)
 
     with ChunkStore(store_path) as store:

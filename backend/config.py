@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     llm_output_price_per_m: float = Field(default=0.0, ge=0)
 
     extraction_llm_provider: Literal["gemini", "ollama"] = "gemini"
+    extraction_prompt_version: str = "v2"
     # Claim extraction replies are longer than answers, so a local model needs more time.
     extraction_llm_read_timeout: float = Field(default=300.0, gt=0)
 

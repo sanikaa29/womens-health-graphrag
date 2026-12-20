@@ -31,6 +31,17 @@ def test_loads_the_claim_extraction_prompt() -> None:
     assert "null when the text does not state significance" in text
 
 
+def test_v2_claim_prompt_forbids_rebuilt_quotes() -> None:
+    v1 = load_prompt("extract_claims", "v1").text
+    v2 = load_prompt("extract_claims", "v2").text
+    text = " ".join(v2.split())
+
+    assert "each claim may quote the whole sentence or the exact part covering the list" in text
+    assert "Never use '...', never rebuild, reorder or shorten the text" in text
+    assert "copy capitalisation exactly" in text
+    assert "never rebuild" not in v1
+
+
 def test_versions_live_side_by_side(tmp_path: Path) -> None:
     (tmp_path / "answer_v1.md").write_text("first\n", encoding="utf-8")
     (tmp_path / "answer_v2.md").write_text("second\n", encoding="utf-8")
