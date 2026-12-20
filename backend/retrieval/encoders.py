@@ -49,13 +49,12 @@ def _is_out_of_memory(error: Exception) -> bool:
     return isinstance(error, torch.OutOfMemoryError) or "out of memory" in str(error).lower()
 
 
-class _Side:
-    def __init__(
-        self, model_name: str, revision: str | None, max_length: int, loader: ModelLoader
-    ) -> None:
+class LazyModel:
+    """A tokenizer and model pair, loaded on first use and kept in eval mode on one device."""
+
+    def __init__(self, model_name: str, revision: str | None, loader: ModelLoader) -> None:
         self.model_name = model_name
         self.revision = revision
-        self.max_length = max_length
         self._loader = loader
         self._loaded: tuple[Any, Any] | None = None
 
@@ -66,6 +65,48 @@ class _Side:
             model.eval()
             self._loaded = (tokenizer, model)
         return self._loaded
+
+
+class BatchRunner:
+    """Runs a model over inputs in batches. After an out-of-memory error the batch is retried
+    at half the size, which is then kept for later calls."""
+
+    def __init__(self, device: DeviceSetting, batch_size: int) -> None:
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1")
+        self.device = resolve_device(device)
+        self.batch_size = batch_size
+
+    def _release_memory(self) -> None:
+        if self.device == "mps":
+            torch.mps.empty_cache()
+
+    def run[T](
+        self,
+        inputs: Sequence[T],
+        forward: Callable[[Sequence[T]], np.ndarray],
+        *,
+        progress: bool = False,
+        desc: str = "embedding",
+        unit: str = "chunk",
+    ) -> list[np.ndarray]:
+        parts: list[np.ndarray] = []
+        start = 0
+        with tqdm(total=len(inputs), desc=desc, unit=unit, disable=not progress) as bar:
+            while start < len(inputs):
+                batch = inputs[start : start + self.batch_size]
+                try:
+                    parts.append(forward(batch))
+                except (torch.OutOfMemoryError, RuntimeError) as error:
+                    if not _is_out_of_memory(error) or self.batch_size == 1:
+                        raise
+                    self._release_memory()
+                    self.batch_size = max(self.batch_size // 2, 1)
+                    logger.warning("out of memory: retrying with batch size %d", self.batch_size)
+                    continue
+                start += len(batch)
+                bar.update(len(batch))
+        return parts
 
 
 class MedCPTEncoder:
@@ -83,12 +124,17 @@ class MedCPTEncoder:
         batch_size: int = 32,
         loader: ModelLoader = load_pretrained,
     ) -> None:
-        if batch_size < 1:
-            raise ValueError("batch_size must be at least 1")
-        self.device = resolve_device(device)
-        self.batch_size = batch_size
-        self._article = _Side(article_model, article_revision, ARTICLE_MAX_LENGTH, loader)
-        self._query = _Side(query_model, query_revision, QUERY_MAX_LENGTH, loader)
+        self._runner = BatchRunner(device, batch_size)
+        self._article = LazyModel(article_model, article_revision, loader)
+        self._query = LazyModel(query_model, query_revision, loader)
+
+    @property
+    def device(self) -> str:
+        return self._runner.device
+
+    @property
+    def batch_size(self) -> int:
+        return self._runner.batch_size
 
     @classmethod
     def from_settings(
@@ -114,58 +160,38 @@ class MedCPTEncoder:
         self, pairs: Sequence[tuple[str, str]], *, progress: bool = False
     ) -> np.ndarray:
         """Encodes (title, text) pairs, the way MedCPT's article encoder was trained."""
-        return self._encode(self._article, pairs, progress)
 
-    def encode_queries(self, queries: Sequence[str]) -> np.ndarray:
-        return self._encode(self._query, queries, progress=False)
-
-    def _forward(self, side: _Side, batch: Sequence[Any]) -> np.ndarray:
-        tokenizer, model = side.load(self.device)
-        if side is self._article:
+        def forward(batch: Sequence[tuple[str, str]]) -> np.ndarray:
             titles = [title for title, _ in batch]
             texts = [text for _, text in batch]
-            encoded = tokenizer(
-                titles,
-                texts,
-                truncation=True,
-                padding=True,
-                max_length=side.max_length,
-                return_tensors="pt",
-            )
-        else:
-            encoded = tokenizer(
-                list(batch),
-                truncation=True,
-                padding=True,
-                max_length=side.max_length,
-                return_tensors="pt",
-            )
+            return self._forward(self._article, ARTICLE_MAX_LENGTH, titles, texts)
+
+        return self._encode(self._article, pairs, forward, progress)
+
+    def encode_queries(self, queries: Sequence[str]) -> np.ndarray:
+        def forward(batch: Sequence[str]) -> np.ndarray:
+            return self._forward(self._query, QUERY_MAX_LENGTH, list(batch))
+
+        return self._encode(self._query, queries, forward, progress=False)
+
+    def _forward(self, side: LazyModel, max_length: int, *texts: list[str]) -> np.ndarray:
+        tokenizer, model = side.load(self.device)
+        encoded = tokenizer(
+            *texts, truncation=True, padding=True, max_length=max_length, return_tensors="pt"
+        )
         encoded = {key: value.to(self.device) for key, value in encoded.items()}
         with torch.inference_mode():
             output = model(**encoded).last_hidden_state[:, 0, :]
         return output.float().cpu().numpy()
 
-    def _release_memory(self) -> None:
-        if self.device == "mps":
-            torch.mps.empty_cache()
-
-    def _encode(self, side: _Side, inputs: Sequence[Any], progress: bool) -> np.ndarray:
-        parts: list[np.ndarray] = []
-        start = 0
-        with tqdm(total=len(inputs), desc="embedding", unit="chunk", disable=not progress) as bar:
-            while start < len(inputs):
-                batch = inputs[start : start + self.batch_size]
-                try:
-                    parts.append(self._forward(side, batch))
-                except (torch.OutOfMemoryError, RuntimeError) as error:
-                    if not _is_out_of_memory(error) or self.batch_size == 1:
-                        raise
-                    self._release_memory()
-                    self.batch_size = max(self.batch_size // 2, 1)
-                    logger.warning("out of memory: retrying with batch size %d", self.batch_size)
-                    continue
-                start += len(batch)
-                bar.update(len(batch))
+    def _encode[T](
+        self,
+        side: LazyModel,
+        inputs: Sequence[T],
+        forward: Callable[[Sequence[T]], np.ndarray],
+        progress: bool,
+    ) -> np.ndarray:
+        parts = self._runner.run(inputs, forward, progress=progress)
         if not parts:
             return np.empty((0, EMBEDDING_DIMENSION), dtype=np.float32)
         embeddings = np.concatenate(parts).astype(np.float32, copy=False)

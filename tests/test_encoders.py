@@ -96,13 +96,13 @@ class FakeLoader:
         return self.tokenizers[model_name], self.models[model_name]
 
 
-def make_encoder(loader: FakeLoader, batch_size: int = 4) -> MedCPTEncoder:
+def make_encoder(loader: FakeLoader, batch_size: int = 4, device: str = "cpu") -> MedCPTEncoder:
     return MedCPTEncoder(
         article_model="test/article",
         query_model="test/query",
         article_revision="a1",
         query_revision="q1",
-        device="cpu",
+        device=device,
         batch_size=batch_size,
         loader=loader,
     )
@@ -207,9 +207,9 @@ def test_other_runtime_errors_are_raised_unchanged() -> None:
 
 def test_mps_cache_is_released_on_out_of_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     released = []
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "empty_cache", lambda: released.append(True))
-    encoder = make_encoder(FakeLoader(oom_above=1), batch_size=2)
-    encoder.device = "mps"
+    encoder = make_encoder(FakeLoader(oom_above=1), batch_size=2, device="mps")
 
     encoder.encode_articles(pairs(2))
 
