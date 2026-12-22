@@ -1,0 +1,85 @@
+# Rules for normalizing the concepts that claims name.
+
+# Cosine similarity (MedCPT query encoder) that an abbreviation and its expansion must reach to
+# merge, as in "LDL" and "low-density lipoprotein". Names with the same content words merge
+# whatever their similarity.
+abbreviation_threshold: 0.85
+
+# Words that do not change what is measured. They are ignored when concept names are compared,
+# and they are the only words allowed after a gene mention for the gene to stand: "insulin
+# levels" is insulin, "insulin sensitivity" is not.
+filler_words:
+  - serum
+  - plasma
+  - circulating
+  - level
+  - concentration
+  - value
+  - mean
+  - rate
+  - number
+  - score
+  - change
+  - risk
+  - incidence
+  - prevalence
+  - frequency
+  - treatment
+  - therapy
+  - intervention
+  - group
+  - the
+  - of
+  - in
+
+# A treatment claim's comparator is inactive when nothing but these terms, the qualifiers below
+# and filler words is left of it, or when it starts with one of the prefixes ("no calcitriol").
+# Claims with an active comparator form their own finding.
+inactive_comparators:
+  - placebo
+  - sham
+  - control
+  - no intervention
+  - no treatment
+  - untreated
+  - drug-naive
+  - drug-naïve
+  - usual care
+  - standard care
+  - baseline
+  - before treatment
+  - pretreatment
+  - pre-treatment
+  - preoperative
+  - none
+  - model
+  - inactive comparator
+inactive_prefixes:
+  - "no"
+  - without
+  - non
+  - sham
+comparator_qualifiers:
+  - patient
+  - women
+  - rat
+  - pcos
+  - pco
+  - status
+  - and
+  - or
+  - condition
+  - arm
+
+# Arm labels that mean something different in every paper ("the combination" of one trial is
+# not that of another). Subjects, outcomes and comparators named only by one of these become
+# concepts of their paper, keyed txt:<pmid>:<label>, and never merge across papers. They are
+# compared by content words, so plurals and filler words such as "group" or "therapy" do not
+# matter.
+generic_labels:
+  - combination
+  - combined
+  - combination therapy
+  - intervention group
+  - treatment group
+  - experimental group

@@ -1,0 +1,59 @@
+# Reviewed concept merges and separations. Both always win over the automatic merges. A merge
+# runs after them and joins the whole group of each member under its canonical, so a listed
+# spelling brings its variants along; a separated pair never ends up in one concept.
+
+merges:
+  # PubTator3 tags insulin as the INS gene in most abstracts; claims about insulin levels mean
+  # the hormone.
+  - canonical: ent:Chemical:MESH:D007328
+    name: Insulin
+    members:
+      - ent:Gene:3630
+
+  # British and misspelt forms ("luteinising", "lutenizing") keep the automatic rules from
+  # joining these two groups.
+  - canonical: ent:Chemical:MESH:D007986
+    name: Luteinizing Hormone
+    members:
+      - txt:luteinizing hormone
+
+  # Combined and plain oral contraceptive pills, as claims name them.
+  - canonical: txt:oral contraceptives
+    name: Oral contraceptives
+    members:
+      - txt:cocp
+      - txt:ocp
+      - txt:oc
+      - txt:ocs
+      - txt:cocs
+      - txt:oral contraceptive pills
+
+  # LDL and HDL in claims are the cholesterol measures.
+  - canonical: txt:ldl-c
+    name: LDL-C
+    members:
+      - txt:ldl
+  - canonical: txt:hdl-c
+    name: HDL-C
+    members:
+      - txt:hdl
+
+  # A cumulative ovulation rate over several cycles is the ovulation rate trials report.
+  - canonical: txt:ovulation rate
+    name: Ovulation rate
+    members:
+      - txt:cumulative ovulation rate
+
+  # Letrozole trials abbreviate clomiphene citrate as CC.
+  - canonical: ent:Chemical:MESH:D002996
+    name: Clomiphene
+    members:
+      - txt:cc
+
+# Pairs of concept keys, for example [ent:Disease:MESH:D007333, txt:homa-ir].
+separations: []
+
+# Claim texts that always stay text concepts and are never linked to a PubTator3 entity,
+# compared by content words. PubTator3 tags "smoking" as Smoke Inhalation Injury.
+text_concepts:
+  - smoking

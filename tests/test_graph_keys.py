@@ -73,3 +73,20 @@ def test_claim_types_never_share_a_finding_key() -> None:
     a, b = "txt:a", "txt:b"
 
     assert finding_key("association", a, b) != finding_key("treatment_effect", a, b)
+
+
+def test_an_active_comparator_makes_its_own_treatment_finding() -> None:
+    metformin, hirsutism, ocp = "ent:Chemical:metformin", "ent:Disease:hirsutism", "txt:ocp"
+
+    plain = finding_key("treatment_effect", metformin, hirsutism)
+    versus = finding_key("treatment_effect", metformin, hirsutism, ocp)
+
+    assert versus == f"tx:{metformin}>{hirsutism}|vs:{ocp}"
+    assert versus != plain
+    assert finding_key("treatment_effect", metformin, hirsutism, None) == plain
+
+
+def test_associations_ignore_the_comparator() -> None:
+    a, b = "ent:Disease:pcos", "txt:bmi"
+
+    assert finding_key("association", a, b, "txt:controls") == finding_key("association", a, b)

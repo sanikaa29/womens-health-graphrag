@@ -1,0 +1,26 @@
+# Evidence grading for findings.
+#
+# Each paper takes one stance on a finding: +1, 0, -1, or mixed when its own claims disagree.
+# The stance counts with the paper's study type weight (config/evidence_weights.yaml), times
+# 1 + significance_bonus when the paper states whether the result was significant.
+significance_bonus: 0.25
+
+# Agreement is the leading direction's share of the finding's weight. Below this share the
+# finding is Conflicting.
+agreement_threshold: 0.75
+
+# A mixed stance (a paper whose own claims disagree, often across subgroups) adds nothing to
+# any direction, and counts at this share of its weight in the total that agreement divides
+# by: it weakens agreement without counting as a full opposing paper. With 0.5, a meta-analysis
+# finding an effect (1.25) and a mixed one (1.25) agree at 1.25 / (1.25 + 0.625) = 0.67.
+mixed_share: 0.5
+
+# With enough agreement, the weight of the papers in the leading direction sets the grade,
+# checked in order; anything below moderate is Low. High needs at least two papers, so no
+# single paper reaches it: two significant RCTs (1.0 each) do, as does a meta-analysis with an
+# RCT. One meta-analysis or one significant RCT is Moderate.
+high:
+  min_weight: 2.0
+  min_papers: 2
+moderate:
+  min_weight: 1.0

@@ -17,6 +17,32 @@ def test_loads_the_answer_prompt() -> None:
     assert "Cite by PMID, never by source number." in " ".join(prompt.text.split())
 
 
+def test_graph_answer_prompt_keeps_the_citation_rules_and_adds_grades() -> None:
+    answer = " ".join(load_prompt("answer", "v1").text.split())
+    graph = load_prompt("answer_graph", "v1")
+    text = " ".join(graph.text.split())
+
+    assert graph.id == "answer_graph_v1"
+    for rule in (
+        "Cite only tags that appear in the evidence. Never invent or alter a PMID.",
+        "The sources do not answer this question.",
+        "at most 250 words",
+        "Never give your own recommendation or conclusion",
+    ):
+        assert rule in text
+    assert "[PMID:12345678][PMID:23456789]" in answer
+    assert "[PMID:12345678][PMID:23456789]" in text
+    assert "state its grade exactly as given" in text
+    assert "Never raise, lower or reinterpret a grade" in text
+    assert "A sentence that states a grade ends with the tags of all of that finding's papers" in (
+        text
+    )
+    assert "present both sides, naming each side's study type" in text
+    assert "Never state a finding the evidence does not contain" in text
+    assert "Grades come from the evidence graph, never from a paper." in text
+    assert "never write that a paper or review graded it" in text
+
+
 def test_loads_the_claim_extraction_prompt() -> None:
     prompt = load_prompt("extract_claims", "v1")
     text = " ".join(prompt.text.split())

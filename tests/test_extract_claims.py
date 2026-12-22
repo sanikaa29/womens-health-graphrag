@@ -238,9 +238,37 @@ def test_choose_papers() -> None:
     assert choose_papers(types, {"1"}, 2, 5) == stratified_sample(types, 2, 5)
 
 
+def test_choose_papers_follows_the_given_order() -> None:
+    types = {"1": "RCT", "2": "RCT", "3": "Other", "4": "Other"}
+    order = ["3", "1", "4", "2"]
+
+    assert choose_papers(types, {"1"}, None, None, order) == order
+    assert choose_papers(types, {"1"}, 2, None, order) == ["3", "4"]
+
+
+def test_requested_papers_come_alone_in_the_given_order() -> None:
+    types = {"1": "RCT", "2": "RCT", "3": "Other", "4": "Other"}
+
+    assert choose_papers(types, {"1"}, None, None, None, ["4", "1", "4"]) == ["4", "1"]
+    with pytest.raises(ValueError, match="not in the chunk store: 9"):
+        choose_papers(types, set(), None, None, None, ["3", "9"])
+
+
+def test_pmids_are_parsed_from_a_comma_separated_list() -> None:
+    args = s06.parse_args(["--condition", "pcos", "--pmids", "32920843, 26479460"])
+    assert args.pmids == ["32920843", "26479460"]
+
+
 @pytest.mark.parametrize(
     ("argv", "message"),
-    [(["--limit", "0"], "at least 1"), (["--sample-seed", "4"], "needs --limit")],
+    [
+        (["--limit", "0"], "at least 1"),
+        (["--pmids", "12,abc"], "expected comma-separated PMIDs"),
+        (["--pmids", "12", "--limit", "2"], "--pmids cannot be combined"),
+        (["--pmids", "12", "--order", "tier"], "--pmids cannot be combined"),
+        (["--sample-seed", "4"], "needs --limit"),
+        (["--limit", "2", "--sample-seed", "4", "--order", "tier"], "cannot be combined"),
+    ],
 )
 def test_invalid_arguments(
     argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
@@ -275,6 +303,26 @@ def test_main_runs_a_sample_and_reports_failures(
     assert "prompt extract_claims_v2" in output
     runs = ClaimFiles(directory / "pcos").runs()
     assert {run.prompt_version for run in runs} == {"extract_claims_v2"}
+
+
+def test_main_extracts_requested_papers_and_skips_finished_ones(
+    directory: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (directory / "pcos").mkdir()
+    (directory / STORE_FILENAME).rename(directory / "pcos" / STORE_FILENAME)
+    llm = FakeLLM({"1": good("1"), "2": [], "3": good("3")})
+    monkeypatch.setattr(s06, "PROCESSED_DIR", directory)
+    monkeypatch.setattr(s06, "build_client", lambda _settings, _provider: llm)
+    monkeypatch.setattr(s06, "get_settings", lambda: Settings(_env_file=None))
+
+    assert s06.main(["--condition", "pcos", "--pmids", "3"]) == 0
+    assert s06.main(["--condition", "pcos", "--pmids", "3,1"]) == 0
+
+    assert [call["pmid"] for call in llm.calls] == ["3", "1"]
+    output = capsys.readouterr().out
+    assert "This run: 1 papers extracted, 0 failed, 1 already finished" in output
+    with pytest.raises(SystemExit, match="not in the chunk store: 99"):
+        s06.main(["--condition", "pcos", "--pmids", "99"])
 
 
 def quota_error() -> LLMError:

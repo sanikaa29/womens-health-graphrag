@@ -289,5 +289,13 @@ class ChunkStore:
         rows = self._rows("SELECT pmid, study_type FROM papers ORDER BY pmid")
         return {row["pmid"]: row["study_type"] for row in rows}
 
+    def pmids_by_tier(self) -> list[str]:
+        """PMIDs by tier, then newest first; papers without a tier or year come last."""
+        rows = self._rows(
+            "SELECT pmid FROM papers "
+            "ORDER BY tier IS NULL, tier, year IS NULL, year DESC, CAST(pmid AS INTEGER) DESC"
+        )
+        return [row["pmid"] for row in rows]
+
     def build_info(self) -> dict[str, str]:
         return {row["key"]: row["value"] for row in self._rows("SELECT key, value FROM build_info")}

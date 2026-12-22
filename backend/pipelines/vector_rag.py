@@ -3,9 +3,9 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from backend.config import Settings
 from backend.llm import LLMClient, LLMResult
@@ -151,6 +151,54 @@ def _quote(sentence: str) -> str:
     return sentence if len(sentence) <= QUOTE_CHARS else sentence[: QUOTE_CHARS - 3] + "..."
 
 
+def citation_for(chunk: RetrievedChunk) -> Citation:
+    return Citation(
+        pmid=chunk.pmid,
+        title=chunk.title,
+        year=chunk.year,
+        study_type=chunk.study_type,
+        journal=chunk.journal,
+        url=PUBMED_URL.format(pmid=chunk.pmid),
+    )
+
+
+class GeneratedAnswer(NamedTuple):
+    answer: str
+    insufficient: bool
+    citations: list[Citation]
+    warnings: list[str]
+    usage: Usage
+    finish_reason: str | None
+
+
+def abstained() -> GeneratedAnswer:
+    return GeneratedAnswer(ABSTENTION_ANSWER, True, [], [], Usage(), None)
+
+
+def generate_answer(
+    llm: Generator, system: str, prompt: str, sources: Mapping[str, Citation]
+) -> GeneratedAnswer:
+    """Calls the model and checks its answer: citations outside sources are dropped, and
+    sentences without one are flagged."""
+    result = llm.generate(system, prompt)
+    usage = Usage(
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        cost_usd=result.cost_usd,
+    )
+    warnings = [TRUNCATED_WARNING] if result.truncated else []
+    if result.text.strip().strip('"') == LLM_ABSTENTION:
+        return GeneratedAnswer(LLM_ABSTENTION, True, [], warnings, usage, result.finish_reason)
+    answer, cited, citation_warnings = check_citations(result.text, set(sources))
+    warnings.extend(citation_warnings)
+    warnings.extend(
+        f'Sentence without a citation: "{_quote(sentence)}"'
+        for sentence in uncited_sentences(answer)
+    )
+    citations = [sources[pmid] for pmid in cited]
+    return GeneratedAnswer(answer, False, citations, warnings, usage, result.finish_reason)
+
+
 class VectorRAGPipeline:
     """Answers a question from re-ranked vector search results, with checked citations."""
 
@@ -163,42 +211,42 @@ class VectorRAGPipeline:
         model_lock: AbstractContextManager[object] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
-        self._retriever = retriever
-        self._llm = llm
+        self.retriever = retriever
+        self.llm = llm
         self._prompt = prompt
         # The models are not safe to run from several threads at once; the LLM call is.
-        self._model_lock = model_lock if model_lock is not None else threading.Lock()
+        self.model_lock = model_lock if model_lock is not None else threading.Lock()
         self._clock = clock
 
     @property
     def models(self) -> ModelNames:
         return ModelNames(
-            query_encoder=self._retriever.models.query_encoder,
-            reranker=self._retriever.models.reranker,
-            llm=self._llm.model,
+            query_encoder=self.retriever.models.query_encoder,
+            reranker=self.retriever.models.reranker,
+            llm=self.llm.model,
         )
 
     def warm_up(self) -> None:
-        with self._model_lock:
-            self._retriever.warm_up()
+        with self.model_lock:
+            self.retriever.warm_up()
 
     def close(self) -> None:
-        self._retriever.close()
+        self.retriever.close()
 
     def health(self, condition: str) -> list[HealthCheck]:
         checks = []
         try:
-            papers = self._retriever.check_store(condition)
+            papers = self.retriever.check_store(condition)
             checks.append(HealthCheck(name="store", ok=True, detail=f"{papers:,} papers"))
         except (RetrieverError, sqlite3.Error, OSError) as error:
             checks.append(HealthCheck(name="store", ok=False, detail=str(error)))
         try:
-            vectors = self._retriever.check_index(condition)
+            vectors = self.retriever.check_index(condition)
             checks.append(HealthCheck(name="pinecone", ok=True, detail=f"{vectors:,} vectors"))
         except VectorIndexError as error:
             checks.append(HealthCheck(name="pinecone", ok=False, detail=str(error)))
         models = self.models
-        loaded = self._retriever.models_loaded
+        loaded = self.retriever.models_loaded
         names = ", ".join(name for name in (models.query_encoder, models.reranker) if name)
         detail = f"loaded: {names}" if loaded else "not loaded yet"
         checks.append(HealthCheck(name="models", ok=loaded, detail=detail))
@@ -214,51 +262,20 @@ class VectorRAGPipeline:
         trace_id: str | None = None,
     ) -> QueryResponse:
         started = self._clock()
-        with self._model_lock:
-            retrieval = self._retriever.retrieve(question, condition, top_n=top_n, filters=filters)
+        with self.model_lock:
+            retrieval = self.retriever.retrieve(question, condition, top_n=top_n, filters=filters)
         retrieved = self._clock()
 
-        warnings: list[str] = []
-        citations: list[Citation] = []
-        usage = Usage()
-        finish_reason = None
         passing = [chunk for chunk in retrieval.chunks if not chunk.low_relevance]
-        insufficient = bool(retrieval.insufficient_evidence)
-        if insufficient:
-            answer = ABSTENTION_ANSWER
+        if retrieval.insufficient_evidence:
+            generated = abstained()
         else:
-            result = self._llm.generate(
-                self._prompt.text, build_prompt(retrieval.question, passing)
+            generated = generate_answer(
+                self.llm,
+                self._prompt.text,
+                build_prompt(retrieval.question, passing),
+                {chunk.pmid: citation_for(chunk) for chunk in passing},
             )
-            usage = Usage(
-                input_tokens=result.input_tokens,
-                output_tokens=result.output_tokens,
-                cost_usd=result.cost_usd,
-            )
-            finish_reason = result.finish_reason
-            if result.truncated:
-                warnings.append(TRUNCATED_WARNING)
-            if result.text.strip().strip('"') == LLM_ABSTENTION:
-                answer, insufficient = LLM_ABSTENTION, True
-            else:
-                by_pmid = {chunk.pmid: chunk for chunk in passing}
-                answer, cited, citation_warnings = check_citations(result.text, set(by_pmid))
-                warnings.extend(citation_warnings)
-                warnings.extend(
-                    f'Sentence without a citation: "{_quote(sentence)}"'
-                    for sentence in uncited_sentences(answer)
-                )
-                citations = [
-                    Citation(
-                        pmid=pmid,
-                        title=by_pmid[pmid].title,
-                        year=by_pmid[pmid].year,
-                        study_type=by_pmid[pmid].study_type,
-                        journal=by_pmid[pmid].journal,
-                        url=PUBMED_URL.format(pmid=pmid),
-                    )
-                    for pmid in cited
-                ]
         finished = self._clock()
 
         return QueryResponse(
@@ -266,19 +283,19 @@ class VectorRAGPipeline:
             pipeline="vector",
             question=retrieval.question,
             condition=condition,
-            answer=answer,
-            citations=citations,
+            answer=generated.answer,
+            citations=generated.citations,
             sources=retrieval.chunks,
-            insufficient_evidence=insufficient,
-            warnings=warnings,
+            insufficient_evidence=generated.insufficient,
+            warnings=generated.warnings,
             timings=PipelineTimings(
                 retrieval_ms=(retrieved - started) * 1000,
                 generation_ms=(finished - retrieved) * 1000,
                 total_ms=(finished - started) * 1000,
                 retrieval=retrieval.timings,
             ),
-            usage=usage,
-            finish_reason=finish_reason,
+            usage=generated.usage,
+            finish_reason=generated.finish_reason,
             prompt_version=self._prompt.id,
             models=self.models,
         )

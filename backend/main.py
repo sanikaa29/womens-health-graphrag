@@ -3,7 +3,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Protocol
+from typing import Any, Protocol
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import PROCESSED_DIR, Settings, get_settings, load_conditions
+from backend.graph.queries import GraphUnavailableError
 from backend.llm import LLMError
+from backend.pipelines.graph_rag import build_graph_pipeline
 from backend.pipelines.schemas import HealthCheck, HealthResponse, QueryResponse
 from backend.pipelines.vector_rag import build_vector_pipeline
 from backend.retrieval.chunk_store import STORE_FILENAME
@@ -29,6 +31,8 @@ MIN_QUESTION_CHARS = 5
 MAX_QUESTION_CHARS = 500
 MAX_TOP_N = 20
 SERVICE_ERRORS = (VectorIndexError, LLMError, ModelNotCachedError, RetrieverError)
+GRAPH_CHECKS = frozenset({"neo4j"})
+GRAPH_UNAVAILABLE = "The graph pipeline is unavailable"
 
 
 class Pipeline(Protocol):
@@ -75,8 +79,11 @@ def create_app(
     *,
     settings_factory: Callable[[], Settings] = get_settings,
     pipeline_factory: Callable[[Settings], Pipeline] = build_vector_pipeline,
+    graph_pipeline_factory: Callable[[Settings, Any], Pipeline] = build_graph_pipeline,
     conditions_factory: Callable[[Settings], set[str]] = available_conditions,
 ) -> FastAPI:
+    """The graph pipeline shares the vector pipeline's models. If it cannot be set up, the app
+    still serves the vector pipeline and reports itself degraded."""
     settings = settings_factory()
 
     @asynccontextmanager
@@ -88,12 +95,23 @@ def create_app(
         except (*SERVICE_ERRORS, ValueError) as error:
             logger.error("startup failed: %s", error)
             raise RuntimeError(f"startup failed: {error}") from None
+        graph: Pipeline | None = None
+        app.state.graph_error = None
+        try:
+            graph = graph_pipeline_factory(settings, pipeline)
+            await run_in_threadpool(graph.warm_up)
+        except (GraphUnavailableError, ValueError) as error:
+            logger.warning("graph pipeline unavailable: %s", error)
+            app.state.graph_error = str(error)
         app.state.pipeline = pipeline
+        app.state.graph_pipeline = graph
         app.state.conditions = conditions_factory(settings)
         try:
             yield
         finally:
             pipeline.close()
+            if graph is not None:
+                graph.close()
 
     app = FastAPI(title="Women's health research RAG", lifespan=lifespan)
     app.add_middleware(
@@ -126,6 +144,7 @@ def create_app(
     @app.exception_handler(LLMError)
     @app.exception_handler(ModelNotCachedError)
     @app.exception_handler(RetrieverError)
+    @app.exception_handler(GraphUnavailableError)
     async def service_unavailable(request: Request, error: Exception) -> JSONResponse:
         trace_id = _trace_id(request)
         logger.warning("service unavailable (trace %s): %s", trace_id, error)
@@ -134,14 +153,12 @@ def create_app(
             content={"detail": f"A service is unavailable: {error}", "trace_id": trace_id},
         )
 
-    @app.post("/query/rag")
-    def query_rag(body: QueryRequest, request: Request) -> QueryResponse:
+    def answer(pipeline: Pipeline, body: QueryRequest, request: Request) -> QueryResponse:
         if body.condition not in request.app.state.conditions:
             known = ", ".join(sorted(request.app.state.conditions)) or "none"
             raise HTTPException(
                 status_code=422, detail=f"unknown condition {body.condition!r}; known: {known}"
             )
-        pipeline: Pipeline = request.app.state.pipeline
         return pipeline.run(
             body.question,
             body.condition,
@@ -150,12 +167,36 @@ def create_app(
             trace_id=_trace_id(request),
         )
 
+    @app.post("/query/rag")
+    def query_rag(body: QueryRequest, request: Request) -> QueryResponse:
+        return answer(request.app.state.pipeline, body, request)
+
+    @app.post("/query/graphrag", response_model=None)
+    def query_graphrag(body: QueryRequest, request: Request) -> QueryResponse | JSONResponse:
+        graph: Pipeline | None = request.app.state.graph_pipeline
+        if graph is None:
+            detail = f"{GRAPH_UNAVAILABLE}: {request.app.state.graph_error}"
+            return JSONResponse(
+                status_code=503, content={"detail": detail, "trace_id": _trace_id(request)}
+            )
+        return answer(graph, body, request)
+
     @app.get("/health")
     def health(request: Request, condition: str = DEFAULT_CONDITION) -> JSONResponse:
+        """Unavailable when the vector pipeline cannot answer; degraded when only the graph
+        pipeline cannot."""
         checks = request.app.state.pipeline.health(condition)
-        ok = all(check.ok for check in checks)
-        body = HealthResponse(status="ok" if ok else "unavailable", checks=checks)
-        return JSONResponse(status_code=200 if ok else 503, content=body.model_dump())
+        graph: Pipeline | None = request.app.state.graph_pipeline
+        if graph is None:
+            detail = request.app.state.graph_error or GRAPH_UNAVAILABLE
+            checks.append(HealthCheck(name="neo4j", ok=False, detail=detail))
+        else:
+            checks.extend(graph.health(condition))
+        core_ok = all(check.ok for check in checks if check.name not in GRAPH_CHECKS)
+        graph_ok = all(check.ok for check in checks if check.name in GRAPH_CHECKS)
+        status = "unavailable" if not core_ok else "ok" if graph_ok else "degraded"
+        body = HealthResponse(status=status, checks=checks)
+        return JSONResponse(status_code=200 if core_ok else 503, content=body.model_dump())
 
     return app
 

@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.config import Settings
+from backend.graph.queries import GraphUnavailableError
 from backend.llm import LLMError
 from backend.main import TRACE_HEADER, create_app
 from backend.pipelines.schemas import HealthCheck, QueryResponse
@@ -13,6 +14,15 @@ from backend.prompts.loader import Prompt
 from backend.retrieval.encoders import ModelNotCachedError
 from backend.retrieval.retriever import RetrievalFilters, RetrieverError
 from backend.retrieval.vector_index import VectorIndexError
+from tests.test_graph_rag import (
+    GRAPH_ANSWER,
+    IR,
+    MET_IR,
+    METFORMIN,
+    FakeQueries,
+    candidate,
+    make_graph_pipeline,
+)
 from tests.test_vector_rag import CHUNKS, FakeLLM, FakeRetriever
 
 ANSWER = "Metformin lowered insulin resistance in a meta-analysis of trials [PMID:111]."
@@ -51,19 +61,45 @@ class FakePipeline:
         return self.inner.run(question, condition, **kwargs)
 
 
+class FakeGraphPipeline(FakePipeline):
+    """The real graph pipeline over fake graph queries and the vector pipeline's fakes."""
+
+    def __init__(self, vector: FakePipeline) -> None:
+        super().__init__()
+        self.queries = FakeQueries([candidate("pcos:tx:met>ir", METFORMIN, IR)], [MET_IR])
+        self.inner = make_graph_pipeline(  # type: ignore[assignment]
+            self.queries, FakeLLM(GRAPH_ANSWER), vector.retriever
+        )
+
+
 @pytest.fixture
 def pipeline() -> FakePipeline:
     return FakePipeline()
 
 
 @pytest.fixture
-def client(pipeline: FakePipeline) -> Iterator[TestClient]:
-    app = create_app(
+def graph(pipeline: FakePipeline) -> FakeGraphPipeline:
+    return FakeGraphPipeline(pipeline)
+
+
+def make_app(pipeline: FakePipeline, graph: Any) -> Any:
+    def graph_factory(settings: Settings, vector: Any) -> Any:
+        assert vector is pipeline
+        if isinstance(graph, Exception):
+            raise graph
+        return graph
+
+    return create_app(
         settings_factory=lambda: Settings(_env_file=None),
         pipeline_factory=lambda settings: pipeline,
+        graph_pipeline_factory=graph_factory,
         conditions_factory=lambda settings: {"pcos"},
     )
-    with TestClient(app, raise_server_exceptions=False) as test_client:
+
+
+@pytest.fixture
+def client(pipeline: FakePipeline, graph: FakeGraphPipeline) -> Iterator[TestClient]:
+    with TestClient(make_app(pipeline, graph), raise_server_exceptions=False) as test_client:
         yield test_client
 
 
@@ -99,16 +135,13 @@ def test_query_options_are_passed_through(client: TestClient, pipeline: FakePipe
     assert pipeline.runs[0]["filters"] == RetrievalFilters(year_from=2015, study_types=["RCT"])
 
 
-def test_models_are_loaded_once_at_startup_and_released(pipeline: FakePipeline) -> None:
-    app = create_app(
-        settings_factory=lambda: Settings(_env_file=None),
-        pipeline_factory=lambda settings: pipeline,
-        conditions_factory=lambda settings: {"pcos"},
-    )
-    with TestClient(app):
-        assert pipeline.warmed
-        assert not pipeline.closed
-    assert pipeline.closed
+def test_models_are_loaded_once_at_startup_and_released(
+    pipeline: FakePipeline, graph: FakeGraphPipeline
+) -> None:
+    with TestClient(make_app(pipeline, graph)):
+        assert pipeline.warmed and graph.warmed
+        assert not pipeline.closed and not graph.closed
+    assert pipeline.closed and graph.closed
 
 
 @pytest.mark.parametrize(
@@ -209,7 +242,7 @@ def test_health_ok(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
-    assert [check["name"] for check in body["checks"]] == ["store", "pinecone", "models"]
+    assert [check["name"] for check in body["checks"]] == ["store", "pinecone", "models", "neo4j"]
 
 
 def test_health_unavailable_is_503(client: TestClient, pipeline: FakePipeline) -> None:
@@ -253,8 +286,91 @@ def test_startup_failure_is_reported(caplog: pytest.LogCaptureFixture) -> None:
     app = create_app(
         settings_factory=lambda: Settings(_env_file=None),
         pipeline_factory=failing_factory,
+        graph_pipeline_factory=lambda settings, vector: vector,
         conditions_factory=lambda settings: {"pcos"},
     )
     with pytest.raises(RuntimeError, match="startup failed: test/cross is not"), TestClient(app):
         pass
     assert "startup failed" in caplog.text
+
+
+def test_graphrag_returns_findings_with_grades(
+    client: TestClient, graph: FakeGraphPipeline
+) -> None:
+    response = client.post("/query/graphrag", json={"question": "Does metformin help in PCOS?"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pipeline"] == "graph"
+    assert body["answer"] == GRAPH_ANSWER
+    assert [f["grade"] for f in body["findings"]] == ["Conflicting"]
+    assert [p["pmid"] for p in body["findings"][0]["contradicting"]] == ["555"]
+    assert [p["pmid"] for p in body["findings"][0]["mixed"]] == ["666"]
+    assert {node["kind"] for node in body["graph"]["nodes"]} == {"finding", "concept", "paper"}
+    assert body["trace_id"] == response.headers[TRACE_HEADER]
+    assert graph.runs[0]["top_n"] == 8
+
+
+def test_vector_answers_carry_no_graph_fields(client: TestClient) -> None:
+    body = client.post("/query/rag", json={"question": "Does metformin help?"}).json()
+
+    assert body["findings"] is None
+    assert body["graph"] is None
+    assert body["timings"]["graph_ms"] is None
+
+
+def test_graphrag_validates_the_request_like_rag(
+    client: TestClient, graph: FakeGraphPipeline
+) -> None:
+    assert client.post("/query/graphrag", json={"question": "Why?"}).status_code == 422
+    response = client.post("/query/graphrag", json={"question": "Does it help?", "condition": "x"})
+    assert response.status_code == 422
+    assert graph.runs == []
+
+
+def test_neo4j_down_fails_graphrag_only(client: TestClient, graph: FakeGraphPipeline) -> None:
+    graph.queries.error = GraphUnavailableError("Neo4j is unavailable: connection refused")
+
+    down = client.post("/query/graphrag", json={"question": "Does metformin help?"})
+    up = client.post("/query/rag", json={"question": "Does metformin help?"})
+
+    assert down.status_code == 503
+    assert down.json()["detail"] == (
+        "A service is unavailable: Neo4j is unavailable: connection refused"
+    )
+    assert up.status_code == 200
+
+
+def test_health_is_degraded_when_only_neo4j_is_down(
+    client: TestClient, graph: FakeGraphPipeline
+) -> None:
+    graph.queries.error = GraphUnavailableError("Neo4j is unavailable: connection refused")
+
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["checks"][-1] == {
+        "name": "neo4j",
+        "ok": False,
+        "detail": "Neo4j is unavailable: connection refused",
+    }
+
+
+def test_a_graph_pipeline_that_cannot_start_leaves_rag_serving(
+    pipeline: FakePipeline, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = make_app(pipeline, GraphUnavailableError("NEO4J_PASSWORD is not set"))
+    with TestClient(app) as client:
+        assert client.post("/query/rag", json={"question": "Does it help?"}).status_code == 200
+        graphrag = client.post("/query/graphrag", json={"question": "Does it help?"})
+        health = client.get("/health")
+
+    assert graphrag.status_code == 503
+    assert graphrag.json()["detail"] == (
+        "The graph pipeline is unavailable: NEO4J_PASSWORD is not set"
+    )
+    assert health.status_code == 200
+    assert health.json()["status"] == "degraded"
+    assert "graph pipeline unavailable" in caplog.text

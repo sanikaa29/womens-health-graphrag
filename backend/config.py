@@ -10,6 +10,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = PROJECT_ROOT / "config"
 CONDITIONS_PATH = CONFIG_DIR / "conditions.yaml"
 EVIDENCE_WEIGHTS_PATH = CONFIG_DIR / "evidence_weights.yaml"
+NORMALIZATION_PATH = CONFIG_DIR / "concept_normalization.yaml"
+OVERRIDES_PATH = CONFIG_DIR / "concept_overrides.yaml"
+GRADING_PATH = CONFIG_DIR / "evidence_grading.yaml"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 
@@ -39,6 +42,8 @@ class Settings(BaseSettings):
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: SecretStr | None = None
+    neo4j_connect_timeout: float = Field(default=5.0, gt=0)
+    graph_query_timeout: float = Field(default=5.0, gt=0)
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen3:8b"
@@ -48,6 +53,7 @@ class Settings(BaseSettings):
 
     answer_llm_provider: Literal["gemini", "ollama"] = "gemini"
     answer_prompt_version: str = "v1"
+    graph_answer_prompt_version: str = "v1"
     llm_connect_timeout: float = Field(default=5.0, gt=0)
     llm_read_timeout: float = Field(default=60.0, gt=0)
     llm_input_price_per_m: float = Field(default=0.0, ge=0)
@@ -93,3 +99,61 @@ def load_evidence_weights(path: Path = EVIDENCE_WEIGHTS_PATH) -> dict[str, float
     if "default" not in weights:
         raise ValueError(f"{path} must define a 'default' weight")
     return weights
+
+
+class NormalizationConfig(BaseModel):
+    abbreviation_threshold: float = Field(gt=0, le=1)
+    filler_words: list[str]
+    inactive_comparators: list[str]
+    inactive_prefixes: list[str]
+    comparator_qualifiers: list[str]
+    generic_labels: list[str] = Field(default_factory=list)
+
+
+class OverrideMerge(BaseModel):
+    canonical: str
+    name: str
+    members: list[str] = Field(min_length=1)
+
+
+class ConceptOverrides(BaseModel):
+    merges: list[OverrideMerge] = Field(default_factory=list)
+    separations: list[tuple[str, str]] = Field(default_factory=list)
+    text_concepts: list[str] = Field(default_factory=list)
+
+
+class GradeThreshold(BaseModel):
+    min_weight: float = Field(ge=0)
+    min_papers: int = Field(default=1, ge=1)
+
+
+class GradingConfig(BaseModel):
+    significance_bonus: float = Field(ge=0)
+    agreement_threshold: float = Field(gt=0, le=1)
+    mixed_share: float = Field(ge=0, le=1)
+    high: GradeThreshold
+    moderate: GradeThreshold
+
+
+def load_normalization_config(path: Path = NORMALIZATION_PATH) -> NormalizationConfig:
+    return NormalizationConfig.model_validate(_read_yaml(path))
+
+
+def load_concept_overrides(path: Path = OVERRIDES_PATH) -> ConceptOverrides:
+    """Overrides that merge and separate the same pair contradict each other, so they are
+    rejected instead of one silently winning."""
+    overrides = ConceptOverrides.model_validate(_read_yaml(path))
+    groups = [{merge.canonical, *merge.members} for merge in overrides.merges]
+    for first, second in overrides.separations:
+        if any(first in group and second in group for group in groups):
+            raise ValueError(f"{path}: {first} and {second} are both merged and separated")
+    seen: set[str] = set()
+    for group in groups:
+        if seen & group:
+            raise ValueError(f"{path}: {sorted(seen & group)} appear in more than one merge")
+        seen |= group
+    return overrides
+
+
+def load_grading_config(path: Path = GRADING_PATH) -> GradingConfig:
+    return GradingConfig.model_validate(_read_yaml(path))

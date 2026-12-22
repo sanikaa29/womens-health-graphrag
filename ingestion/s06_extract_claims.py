@@ -157,14 +157,24 @@ def choose_papers(
     finished: set[str],
     limit: int | None,
     seed: int | None,
+    order: Sequence[str] | None = None,
+    requested: Sequence[str] | None = None,
 ) -> list[str]:
-    """With a seed, a fixed stratified sample that includes finished papers, so the same sample
-    can be resumed; without one, the first unfinished papers by PMID."""
+    """Requested papers alone, in the order given; with a seed, a fixed stratified sample that
+    includes finished papers, so the same sample can be resumed; otherwise the first unfinished
+    papers in the given order, by PMID when none is given. Finished papers among those chosen
+    are skipped later, as on any resume."""
+    if requested:
+        unknown = [pmid for pmid in requested if pmid not in study_types]
+        if unknown:
+            raise ValueError(f"not in the chunk store: {', '.join(unknown)}")
+        return list(dict.fromkeys(requested))
+    ordered = list(order) if order is not None else sorted(study_types)
     if limit is None:
-        return sorted(study_types)
+        return ordered
     if seed is not None:
         return stratified_sample(study_types, limit, seed)
-    return [pmid for pmid in sorted(study_types) if pmid not in finished][:limit]
+    return [pmid for pmid in ordered if pmid not in finished][:limit]
 
 
 class RunStats(BaseModel):
@@ -370,12 +380,34 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         type=int,
         help="with --limit, take a fixed random sample stratified by study type",
     )
+    parser.add_argument(
+        "--order",
+        choices=("pmid", "tier"),
+        default="pmid",
+        help="order of unfinished papers: by PMID, or by tier with the newest first in each",
+    )
+    parser.add_argument(
+        "--pmids",
+        type=pmid_list,
+        help="comma-separated PMIDs to extract on their own, before a full run",
+    )
     args = parser.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
     if args.sample_seed is not None and args.limit is None:
         parser.error("--sample-seed needs --limit")
+    if args.sample_seed is not None and args.order == "tier":
+        parser.error("--sample-seed cannot be combined with --order tier")
+    if args.pmids and (args.limit is not None or args.order == "tier"):
+        parser.error("--pmids cannot be combined with --limit, --sample-seed or --order tier")
     return args
+
+
+def pmid_list(value: str) -> list[str]:
+    pmids = [token.strip() for token in value.split(",") if token.strip()]
+    if not pmids or not all(pmid.isdigit() for pmid in pmids):
+        raise argparse.ArgumentTypeError(f"expected comma-separated PMIDs, got {value!r}")
+    return pmids
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -403,7 +435,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     with ChunkStore(store_path) as store:
         finished = files.finished(client.model, prompt.id)
-        pmids = choose_papers(store.study_types(), finished, args.limit, args.sample_seed)
+        order = store.pmids_by_tier() if args.order == "tier" else None
+        try:
+            pmids = choose_papers(
+                store.study_types(), finished, args.limit, args.sample_seed, order, args.pmids
+            )
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
         stats = run_extraction(
             ClaimExtractor(client, prompt),
             store,

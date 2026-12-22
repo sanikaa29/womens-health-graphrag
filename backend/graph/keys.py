@@ -54,10 +54,14 @@ def polarity(direction: Direction) -> int:
     return POLARITY[direction]
 
 
-def finding_key(claim_type: str, subject_key: str, outcome_key: str) -> str:
-    """Treatment effects are directional; an association is the same finding whichever of its
-    two concepts the text names first."""
+def finding_key(
+    claim_type: str, subject_key: str, outcome_key: str, comparator_key: str | None = None
+) -> str:
+    """Treatment effects are directional, and one measured against an active comparator is a
+    finding of its own; an association is the same finding whichever of its two concepts the
+    text names first."""
     if claim_type == "treatment_effect":
-        return f"{TREATMENT_PREFIX}:{subject_key}>{outcome_key}"
+        key = f"{TREATMENT_PREFIX}:{subject_key}>{outcome_key}"
+        return f"{key}|vs:{comparator_key}" if comparator_key else key
     first, second = sorted((subject_key, outcome_key))
     return f"{ASSOCIATION_PREFIX}:{first}|{second}"

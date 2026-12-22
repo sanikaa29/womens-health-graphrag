@@ -254,3 +254,21 @@ def test_paper_count(store: ChunkStore) -> None:
 
 def test_study_types(store: ChunkStore) -> None:
     assert store.study_types() == {"1": "RCT", "2": "RCT"}
+
+
+def test_pmids_by_tier_puts_newest_first_within_each_tier(store_path: Path) -> None:
+    def ranked(pmid: str, tier: int | None, year: int | None) -> StoredPaper:
+        return paper(pmid).model_copy(update={"tier": tier, "year": year})
+
+    papers = [
+        ranked("1", 2, 2024),
+        ranked("2", 1, 2019),
+        ranked("3", None, 2026),
+        ranked("4", 1, 2023),
+        ranked("5", 2, None),
+        ranked("6", 2, 2024),
+    ]
+    all_sentences = [s for p in papers for s in sentences(p.pmid)]
+    build_store(store_path, **contents(papers=papers, sentences=all_sentences, chunks=[]))
+    with ChunkStore(store_path) as store:
+        assert store.pmids_by_tier() == ["4", "2", "6", "1", "5", "3"]

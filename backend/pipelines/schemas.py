@@ -25,6 +25,7 @@ class Usage(BaseModel):
 
 class PipelineTimings(BaseModel):
     retrieval_ms: float
+    graph_ms: float | None = None
     generation_ms: float
     total_ms: float
     retrieval: RetrievalTimings
@@ -36,9 +37,56 @@ class ModelNames(BaseModel):
     llm: str
 
 
+Stance = Literal[1, 0, -1, "mixed"]
+
+
+class FindingPaper(BaseModel):
+    pmid: str
+    study_type: str
+    year: int | None
+    stance: Stance
+    quote: str | None
+
+
+class FindingOut(BaseModel):
+    """A finding as the graph grades it. Supporting papers share its direction; contradicting
+    papers point the other way or find no effect against an effect, or an effect against no
+    effect; mixed papers made claims both ways."""
+
+    finding_id: str
+    subject: str
+    outcome: str
+    comparator: str | None
+    claim_type: str
+    grade: str
+    agreement: float
+    direction: Literal[1, 0, -1] | None
+    supporting: list[FindingPaper]
+    contradicting: list[FindingPaper]
+    mixed: list[FindingPaper]
+
+
+class GraphNode(BaseModel):
+    id: str
+    kind: Literal["finding", "concept", "paper"]
+    label: str
+
+
+class GraphEdge(BaseModel):
+    source: str
+    target: str
+    kind: Literal["subject", "outcome", "comparator", "stance", "supports", "contradicts"]
+    stance: Stance | None = None
+
+
+class Subgraph(BaseModel):
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+
+
 class QueryResponse(BaseModel):
     trace_id: str
-    pipeline: Literal["vector"]
+    pipeline: Literal["vector", "graph"]
     question: str
     condition: str
     answer: str
@@ -52,6 +100,8 @@ class QueryResponse(BaseModel):
     finish_reason: str | None
     prompt_version: str
     models: ModelNames
+    findings: list[FindingOut] | None = None
+    graph: Subgraph | None = None
 
 
 class HealthCheck(BaseModel):
@@ -61,5 +111,5 @@ class HealthCheck(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    status: Literal["ok", "unavailable"]
+    status: Literal["ok", "degraded", "unavailable"]
     checks: list[HealthCheck]

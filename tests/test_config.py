@@ -6,8 +6,11 @@ from pydantic import ValidationError
 from backend.config import (
     Condition,
     Settings,
+    load_concept_overrides,
     load_conditions,
     load_evidence_weights,
+    load_grading_config,
+    load_normalization_config,
 )
 
 ENV_KEYS = (
@@ -244,3 +247,38 @@ def test_answer_settings_defaults(clean_env: None) -> None:
 def test_answer_settings_are_validated(clean_env: None, key: str, value: object) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{key: value})
+
+
+def test_graph_rule_files_load() -> None:
+    normalization = load_normalization_config()
+    overrides = load_concept_overrides()
+    grading = load_grading_config()
+
+    assert 0 < normalization.abbreviation_threshold <= 1
+    assert "placebo" in normalization.inactive_comparators
+    assert overrides.merges[0].members == ["ent:Gene:3630"]
+    assert grading.high.min_papers >= 2
+    assert grading.mixed_share == 0.5
+    assert "combination therapy" in normalization.generic_labels
+    assert {m.canonical for m in overrides.merges} >= {"txt:ldl-c", "txt:hdl-c"}
+    assert "smoking" in overrides.text_concepts
+    clomiphene = next(m for m in overrides.merges if m.canonical == "ent:Chemical:MESH:D002996")
+    assert clomiphene.members == ["txt:cc"]
+    ovulation = next(m for m in overrides.merges if m.canonical == "txt:ovulation rate")
+    assert ovulation.members == ["txt:cumulative ovulation rate"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "merges:\n  - {canonical: a, name: A, members: [b]}\nseparations: [[a, b]]\n",
+        "merges:\n  - {canonical: a, name: A, members: [b]}\n"
+        "  - {canonical: c, name: C, members: [b]}\n",
+    ],
+)
+def test_contradictory_overrides_are_rejected(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "overrides.yaml"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        load_concept_overrides(path)

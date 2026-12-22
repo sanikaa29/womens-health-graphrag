@@ -42,7 +42,7 @@ def test_sends_prompt_selected_sentences_and_schema() -> None:
     assert "[1:s1] Metformin reduced" in call["prompt"]
     assert "[1:s0]" not in call["prompt"]
     assert call["json_schema"] == extraction_schema()
-    assert call["max_output_tokens"] == MAX_OUTPUT_TOKENS
+    assert call["max_output_tokens"] == MAX_OUTPUT_TOKENS == 8192
 
 
 def test_kept_claims_get_ids_entities_and_metadata() -> None:

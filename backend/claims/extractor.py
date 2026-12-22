@@ -20,7 +20,7 @@ from backend.llm import LLMResult
 from backend.prompts.loader import Prompt
 from backend.retrieval.records import Sentence, StoredEntity, StoredPaper
 
-MAX_OUTPUT_TOKENS = 4096
+MAX_OUTPUT_TOKENS = 8192
 
 
 class ExtractionError(Exception):
