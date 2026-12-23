@@ -167,17 +167,19 @@ def match_concepts(
     concepts: Iterable[ConceptName],
     filler: frozenset[str],
     condition_key: str | None = None,
+    generic: frozenset[str] = frozenset(),
 ) -> list[MatchedConcept]:
     """Concepts whose name or an alias has all its content words in the question. A match whose
     words are a strict part of another match's is partial: in "insulin resistance", Insulin is
-    partial and Insulin Resistance is not."""
+    partial and Insulin Resistance is not. A name made only of generic words ("effective rate")
+    never matches."""
     words = content_words(question, filler)
     found: list[tuple[ConceptName, frozenset[str]]] = []
     for concept in concepts:
         best: frozenset[str] = frozenset()
         for name in (concept.name, *concept.aliases):
             name_words = content_words(name, filler)
-            if name_words and name_words <= words and len(name_words) > len(best):
+            if name_words - generic and name_words <= words and len(name_words) > len(best):
                 best = name_words
         if best:
             found.append((concept, best))

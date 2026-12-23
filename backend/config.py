@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -13,6 +14,7 @@ EVIDENCE_WEIGHTS_PATH = CONFIG_DIR / "evidence_weights.yaml"
 NORMALIZATION_PATH = CONFIG_DIR / "concept_normalization.yaml"
 OVERRIDES_PATH = CONFIG_DIR / "concept_overrides.yaml"
 GRADING_PATH = CONFIG_DIR / "evidence_grading.yaml"
+AGENT_PATH = CONFIG_DIR / "agent.yaml"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 
@@ -133,6 +135,56 @@ class GradingConfig(BaseModel):
     mixed_share: float = Field(ge=0, le=1)
     high: GradeThreshold
     moderate: GradeThreshold
+
+
+class SafetyRules(BaseModel):
+    patterns: list[str] = Field(min_length=1)
+    response: str = Field(min_length=1)
+
+
+class ClassifyRules(BaseModel):
+    comparison: list[str]
+    risk: list[str]
+    fact: list[str]
+
+
+class PlanRules(BaseModel):
+    separators: list[str] = Field(min_length=1)
+    context_markers: list[str]
+    option_endings: list[str]
+    drop_words: list[str]
+    condition_labels: dict[str, str] = Field(default_factory=dict)
+
+
+class RouteRules(BaseModel):
+    min_papers: int = Field(ge=1)
+    conflicting_to_graph: bool = True
+    comparison_to_graph: bool = True
+
+
+class ConceptRules(BaseModel):
+    generic_words: list[str] = Field(default_factory=list)
+
+
+class AgentConfig(BaseModel):
+    safety: SafetyRules
+    classify: ClassifyRules
+    plan: PlanRules
+    route: RouteRules
+    concepts: ConceptRules = Field(default_factory=ConceptRules)
+
+
+def load_agent_config(path: Path = AGENT_PATH) -> AgentConfig:
+    """Patterns are compiled here, so a broken one fails at startup rather than on a question."""
+    config = AgentConfig.model_validate(_read_yaml(path))
+    rules = config.classify
+    patterns = [*config.safety.patterns, *rules.comparison, *rules.risk, *rules.fact]
+    for pattern in [*patterns, *config.plan.separators]:
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            raise ValueError(f"{path}: invalid pattern {pattern!r}: {error}") from None
+    return config
 
 
 def load_normalization_config(path: Path = NORMALIZATION_PATH) -> NormalizationConfig:

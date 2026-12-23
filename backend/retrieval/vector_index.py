@@ -6,6 +6,7 @@ import httpx
 from pinecone import ApiError, PineconeConnectionError, PineconeTimeoutError, ServerlessSpec
 from pydantic import BaseModel
 from tenacity import (
+    RetryCallState,
     Retrying,
     before_sleep_log,
     retry_if_exception,
@@ -89,11 +90,19 @@ class VectorIndex:
         self.namespace = namespace
         self.dimension = dimension
         self._index: Any = None
+        # Running count of retried requests, so a caller can report the retries of one call.
+        self.retries = 0
+        log_retry = before_sleep_log(logger, logging.WARNING)
+
+        def before_sleep(state: RetryCallState) -> None:
+            self.retries += 1
+            log_retry(state)
+
         self._retrying = Retrying(
             retry=retry_if_exception(is_transient),
             stop=stop_after_attempt(MAX_ATTEMPTS),
             wait=wait_exponential(multiplier=1, max=30),
-            before_sleep=before_sleep_log(logger, logging.WARNING),
+            before_sleep=before_sleep,
             reraise=True,
             **({"sleep": sleep} if sleep is not None else {}),
         )

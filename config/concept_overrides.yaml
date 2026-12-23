@@ -44,6 +44,13 @@ merges:
     members:
       - txt:cumulative ovulation rate
 
+  # Depression as claims measure it; the MeSH name alone would not match "depression".
+  - canonical: ent:Disease:MESH:D003866
+    name: Depressive Disorder
+    members:
+      - txt:depression levels
+      - txt:depressive symptoms
+
   # Letrozole trials abbreviate clomiphene citrate as CC.
   - canonical: ent:Chemical:MESH:D002996
     name: Clomiphene

@@ -1,6 +1,6 @@
 # Women's Health GraphRAG
 
-An evidence-weighted retrieval-augmented generation (RAG) system that answers questions about women's health from PubMed literature, starting with polycystic ovary syndrome (PCOS). It compares vector, graph and agentic retrieval on one shared corpus. The vector and graph pipelines work end to end today; agentic routing is next.
+An evidence-weighted retrieval-augmented generation (RAG) system that answers questions about women's health from PubMed literature, starting with polycystic ovary syndrome (PCOS). It compares vector, graph and agentic retrieval on one shared corpus. All three pipelines work end to end today; evaluation is next.
 
 > **Disclaimer:** this is a research tool, not medical advice.
 
@@ -15,7 +15,12 @@ An evidence-weighted retrieval-augmented generation (RAG) system that answers qu
 - **Concept normalization:** claim subjects and outcomes are linked to PubTator3 entities where the text supports it, otherwise kept as text concepts. Spellings, plurals and abbreviations of the same concept are merged (abbreviations only when their MedCPT embeddings agree), arm labels such as "combination group" stay scoped to their paper, and reviewed merges and exceptions live in `config/concept_overrides.yaml`.
 - **Graded findings in Neo4j:** claims about the same subject, outcome and active comparator form a finding. Each paper takes one stance on it (positive, no effect, negative or mixed), weighted by study design and stated significance. A finding is graded **High**, **Moderate** or **Low** by the weight behind its leading direction, or **Conflicting** when less than 75% of the weight agrees (`config/evidence_grading.yaml`). Claims that agree or disagree across papers are linked with `SUPPORTS` and `CONTRADICTS`.
 - **GraphRAG via `POST /query/graphrag`:** the question is matched to concepts in the graph, the most relevant findings are selected, and the LLM answers from those findings first (grade, agreement and each paper's stance, study type, year and exact quote), with the re-ranked chunks as background. It must report each grade as given and name both sides when papers disagree. The response includes the findings and a small subgraph of findings, concepts and papers.
-- **Abstention:** when fewer than two retrieved papers pass the relevance threshold, the vector pipeline answers that the indexed research does not contain enough evidence, without calling the LLM. The graph pipeline does the same when, in addition, no finding matches the question.
+- **Agent RAG via `POST /query/agent`:** a LangGraph state graph decides, per question, whether to answer from the evidence graph, from vector search, or not at all. Routing is rule-based (patterns and thresholds in `config/agent.yaml`) and adds no LLM call: the only call is the final answer.
+  - **Safety check:** questions about the asker's own symptoms, diagnosis, treatment or doses get a fixed response pointing to a health professional, without retrieval or an LLM call.
+  - **Comparison planning:** "A versus B for C" is split into one retrieval query per option, sharing the context, and the results are merged.
+  - **Routing:** the graph route is taken when a finding links two concepts of the question and is backed by at least two papers, is Conflicting, or answers a comparison head to head; otherwise the vector route. If Neo4j is down, the agent answers on the vector route.
+  - **Explainable trace:** every step records its decision, the reason and its time, including the retrieval timing breakdown and any Pinecone retries. A router check over 20 labelled questions runs without the LLM.
+- **Abstention:** when fewer than two retrieved papers pass the relevance threshold, the vector pipeline answers that the indexed research does not contain enough evidence, without calling the LLM. The graph pipeline and the agent do the same when, in addition, no finding matches the question.
 
 ## Architecture
 
@@ -56,23 +61,39 @@ GraphRAG (POST /query/graphrag)
     -> LLM with backend/prompts/answer_graph_v1.md: findings first, then 5 chunks as background
     -> citation check against the findings' papers and the chunks
     -> answer, citations, findings with grades and stances, subgraph, timings, token usage
+
+Agent RAG (POST /query/agent), a LangGraph state graph; only synthesize calls the LLM
+
+  safety        personal medical request?  yes: fixed response, stop
+  classify      comparison, risk, fact or open, by pattern
+  plan          comparison: one query per option with the shared context; else the question
+  retrieve      the vector retrieval for each query, merged to the best chunk per paper
+  graph_lookup  concept matching and finding selection as in GraphRAG (skipped if Neo4j is down)
+  route         graph: a finding links two question concepts and has 2+ papers, is
+                Conflicting, or answers the comparison head to head
+                vector: otherwise;  abstain: retrieval insufficient and no finding
+  synthesize    the graph or vector prompt, citation check
+    -> the pipeline's response plus route and agent_trace
 ```
 
-All ingestion steps cache raw API responses under `data/cache/`, skip work that is already done and can be rerun safely. At query time the models are read from the local Hugging Face cache only; nothing is downloaded while serving. If Neo4j is unavailable, `/query/graphrag` returns 503 while `/query/rag` keeps working and `GET /health` reports the service as degraded.
+All ingestion steps cache raw API responses under `data/cache/`, skip work that is already done and can be rerun safely. At query time the models are read from the local Hugging Face cache only; nothing is downloaded while serving. If Neo4j is unavailable, `/query/graphrag` returns 503, `/query/rag` keeps working, `/query/agent` answers on the vector route, and `GET /health` reports the service as degraded.
 
-Three commands use the pipelines without the API:
+Four commands use the pipelines without the API:
 
 ```bash
 .venv/bin/python -m scripts.search "Is PCOS associated with depression?"    # ranked sources only
 .venv/bin/python -m scripts.ask "Is PCOS associated with depression?"       # vector answer
-.venv/bin/python -m scripts.compare "Is PCOS associated with depression?"   # both pipelines side by side
+.venv/bin/python -m scripts.compare "Is PCOS associated with depression?"   # all three pipelines side by side
+.venv/bin/python -m scripts.router_check                                     # agent routes for 20 labelled questions, no LLM
 ```
+
+`scripts.compare` takes `--pipelines vector,graph,agent` to run a subset.
 
 Tests and lint: `make test` and `make lint`. Tests that call real services are marked `integration` and skipped by default.
 
 ## Claim extraction progress
 
-Extraction runs in tier order (meta-analyses and systematic reviews first, newest first within each tier) and resumes where it stopped, so it can be spread over several days of API quota. As of December 2026, 818 of the 3,000 papers have been processed, giving about 3,900 verified claims and 3,286 findings, 195 of them backed by two or more papers. Papers that fail are retried on the next run.
+Extraction runs in tier order (meta-analyses and systematic reviews first, newest first within each tier) and resumes where it stopped, so it can be spread over several days of API quota. As of 23 December 2026, 1,196 of the 3,000 papers have been processed, giving about 6,400 verified claims; the graph was last built from 1,046 papers and holds 4,003 findings. Papers that fail are retried on the next run.
 
 ## Examples
 
@@ -208,7 +229,45 @@ Response (real output, trimmed: one citation, one of five findings, part of the 
 }
 ```
 
-Both endpoints accept the same body: `question`, plus `condition` (default `pcos`), `top_n` (1 to 20, default 8) and `filters` (`year_from`, `year_to`, `study_types`). Stances are `1`, `0`, `-1` or `"mixed"`; a supporting paper shares the finding's direction, a contradicting one points the other way or finds no effect against an effect. Every response carries an `X-Trace-Id` header. `GET /health` reports whether the chunk store, Pinecone, the models and Neo4j are available.
+### Agent RAG
+
+```bash
+curl -X POST http://localhost:8000/query/agent \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Is metformin as effective as oral contraceptives for hirsutism?"}'
+```
+
+Response (real output, trimmed: citations, findings, subgraph and sources are left out; they have the same form as in the GraphRAG response):
+
+```json
+{
+  "trace_id": "b643f8fb82354bb4828cdb97d8a714e0",
+  "pipeline": "agent",
+  "question": "Is metformin as effective as oral contraceptives for hirsutism?",
+  "condition": "pcos",
+  "answer": "The evidence graph grades this finding High [PMID:37554096] [PMID:27244814]. When comparing metformin and oral contraceptives, no differences were found in their impact on hirsutism [PMID:37554096] [PMID:27244814]. Similarly, the evidence graph grades this finding Moderate [PMID:37554096], and no differences in hirsutism were observed when comparing oral contraceptives to combination treatment with metformin and oral contraceptives [PMID:37554096].",
+  "route": "graph",
+  "agent_trace": [
+    {"node": "safety", "decision": "pass", "reason": "no personal medical request", "ms": 0.0},
+    {"node": "classify", "decision": "comparison", "reason": "matched \"as effective as\"", "ms": 0.0},
+    {"node": "plan", "decision": "2 queries", "reason": "one query per option: metformin hirsutism pcos; oral contraceptives hirsutism pcos", "ms": 0.4},
+    {"node": "retrieve", "decision": "sufficient", "reason": "8 papers from 2 queries, 8 above threshold; encode 46 ms, vector search 1,310 ms, chunk lookup 21 ms, re-rank 4,027 ms", "ms": 5404.2},
+    {"node": "graph_lookup", "decision": "5 findings", "reason": "concepts: Metformin, Hirsutism, Oral contraceptives", "ms": 60.5},
+    {"node": "route", "decision": "graph", "reason": "comparison answered by finding Metformin -> Hirsutism vs Oral contraceptives: 2 papers, High", "ms": 0.0},
+    {"node": "synthesize", "decision": "answered", "reason": "graph answer with 2 citations", "ms": 2046.2}
+  ],
+  "insufficient_evidence": false,
+  "warnings": [],
+  "timings": {"retrieval_ms": 5404.2, "graph_ms": 60.4, "generation_ms": 2046.2, "total_ms": 7523.1},
+  "usage": {"input_tokens": 4151, "output_tokens": 131, "cost_usd": 0.0},
+  "finish_reason": "STOP",
+  "prompt_version": "answer_graph_v1"
+}
+```
+
+On the same question, vector RAG abstains: the retrieved chunks alone do not state the comparison, while the graph holds it as a finding from two meta-analyses.
+
+All three endpoints accept the same body: `question`, plus `condition` (default `pcos`), `top_n` (1 to 20, default 8) and `filters` (`year_from`, `year_to`, `study_types`). Stances are `1`, `0`, `-1` or `"mixed"`; a supporting paper shares the finding's direction, a contradicting one points the other way or finds no effect against an effect. Every response carries an `X-Trace-Id` header. `GET /health` reports whether the chunk store, Pinecone, the models and Neo4j are available.
 
 ## Setup
 
@@ -245,9 +304,9 @@ Notes:
 
 ## Roadmap
 
-- Finish claim extraction for all 3,000 PCOS papers
-- Agentic routing between the vector and graph pipelines with LangGraph
-- Evaluation of all pipelines with Ragas
+- Finish claim extraction for all 3,000 PCOS papers and rebuild the graph
+- Evaluation of the three pipelines with Ragas, including route accuracy on a larger question set
+- Better retrieval for definition questions (for example the Rotterdam criteria), which all three pipelines currently abstain on
 - A web interface, including the findings subgraph
 - More women's health conditions
 

@@ -213,7 +213,7 @@ class VectorRAGPipeline:
     ) -> None:
         self.retriever = retriever
         self.llm = llm
-        self._prompt = prompt
+        self.prompt = prompt
         # The models are not safe to run from several threads at once; the LLM call is.
         self.model_lock = model_lock if model_lock is not None else threading.Lock()
         self._clock = clock
@@ -272,7 +272,7 @@ class VectorRAGPipeline:
         else:
             generated = generate_answer(
                 self.llm,
-                self._prompt.text,
+                self.prompt.text,
                 build_prompt(retrieval.question, passing),
                 {chunk.pmid: citation_for(chunk) for chunk in passing},
             )
@@ -296,7 +296,7 @@ class VectorRAGPipeline:
             ),
             usage=generated.usage,
             finish_reason=generated.finish_reason,
-            prompt_version=self._prompt.id,
+            prompt_version=self.prompt.id,
             models=self.models,
         )
 

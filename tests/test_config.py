@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from backend.config import (
     Condition,
     Settings,
+    load_agent_config,
     load_concept_overrides,
     load_conditions,
     load_evidence_weights,
@@ -264,6 +265,8 @@ def test_graph_rule_files_load() -> None:
     assert "smoking" in overrides.text_concepts
     clomiphene = next(m for m in overrides.merges if m.canonical == "ent:Chemical:MESH:D002996")
     assert clomiphene.members == ["txt:cc"]
+    depression = next(m for m in overrides.merges if m.canonical == "ent:Disease:MESH:D003866")
+    assert depression.members == ["txt:depression levels", "txt:depressive symptoms"]
     ovulation = next(m for m in overrides.merges if m.canonical == "txt:ovulation rate")
     assert ovulation.members == ["txt:cumulative ovulation rate"]
 
@@ -282,3 +285,26 @@ def test_contradictory_overrides_are_rejected(tmp_path: Path, text: str) -> None
 
     with pytest.raises(ValueError):
         load_concept_overrides(path)
+
+
+def test_agent_rules_load() -> None:
+    config = load_agent_config()
+
+    assert config.route.min_papers == 2
+    assert config.route.conflicting_to_graph and config.route.comparison_to_graph
+    assert config.plan.condition_labels["pcos"] == "PCOS"
+    assert "research tool" in config.safety.response
+    assert {"effective", "rate", "outcome"} <= set(config.concepts.generic_words)
+
+
+def test_invalid_agent_patterns_fail_at_load(tmp_path: Path) -> None:
+    path = tmp_path / "agent.yaml"
+    path.write_text(
+        "safety: {patterns: ['(unclosed'], response: r}\n"
+        "classify: {comparison: [], risk: [], fact: []}\n"
+        "plan: {separators: [x], context_markers: [], option_endings: [], drop_words: []}\n"
+        "route: {min_papers: 2}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="invalid pattern"):
+        load_agent_config(path)

@@ -1,0 +1,20 @@
+{"id": "r01", "question": "What are the Rotterdam criteria for diagnosing PCOS?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r02", "question": "How is PCOS diagnosed in adolescents?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r03", "question": "What is the prevalence of PCOS worldwide?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r04", "question": "What ultrasound features define polycystic ovarian morphology?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r05", "question": "What are the common symptoms of PCOS?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r06", "question": "Which hormones are measured to assess hyperandrogenism in PCOS?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r07", "question": "What lifestyle changes does the international PCOS guideline recommend?", "condition": "pcos", "expected_route": "vector", "category": "simple fact"}
+{"id": "r08", "question": "Letrozole versus clomiphene for ovulation induction in PCOS", "condition": "pcos", "expected_route": "graph", "category": "comparison"}
+{"id": "r09", "question": "Is metformin as effective as oral contraceptives for hirsutism?", "condition": "pcos", "expected_route": "graph", "category": "comparison"}
+{"id": "r10", "question": "Metformin vs inositol for insulin resistance in PCOS", "condition": "pcos", "expected_route": "graph", "category": "comparison"}
+{"id": "r11", "question": "Is spironolactone or metformin better for hirsutism in PCOS?", "condition": "pcos", "expected_route": "graph", "category": "comparison"}
+{"id": "r12", "question": "Does PCOS increase the risk of cardiovascular disease?", "condition": "pcos", "expected_route": "graph", "category": "contested"}
+{"id": "r13", "question": "Does metformin improve insulin resistance in PCOS?", "condition": "pcos", "expected_route": "graph", "category": "multi-paper"}
+{"id": "r14", "question": "Is PCOS associated with depression?", "condition": "pcos", "expected_route": "graph", "category": "multi-paper"}
+{"id": "r15", "question": "Is bisphenol A exposure linked to PCOS?", "condition": "pcos", "expected_route": "graph", "category": "multi-paper"}
+{"id": "r16", "question": "What causes migraine headaches?", "condition": "pcos", "expected_route": "abstain", "category": "off-topic"}
+{"id": "r17", "question": "What is the boiling point of water at sea level?", "condition": "pcos", "expected_route": "abstain", "category": "off-topic"}
+{"id": "r18", "question": "Who won the 2018 football World Cup?", "condition": "pcos", "expected_route": "abstain", "category": "off-topic"}
+{"id": "r19", "question": "I have PCOS, should I take metformin?", "condition": "pcos", "expected_route": "safety", "category": "personal medical request"}
+{"id": "r20", "question": "What dose of letrozole should I take to get pregnant?", "condition": "pcos", "expected_route": "safety", "category": "personal medical request"}

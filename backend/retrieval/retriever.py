@@ -46,6 +46,8 @@ class Reranker(Protocol):
 
 
 class VectorSearch(Protocol):
+    retries: int
+
     def query(
         self, vector: Sequence[float], top_k: int, filter: dict[str, Any] | None = None
     ) -> list[Match]: ...
@@ -122,6 +124,7 @@ class RetrievalResult(BaseModel):
     insufficient_evidence: bool | None
     reranker_revision: str | None
     timings: RetrievalTimings
+    pinecone_retries: int = 0
 
 
 class _Candidate(BaseModel):
@@ -238,7 +241,9 @@ class Retriever:
         started = self._clock()
         vector = self._encoder.encode_queries([question])[0]
         encoded = self._clock()
-        matches = self._index(condition).query(
+        index = self._index(condition)
+        retries_before = index.retries
+        matches = index.query(
             vector.tolist(), top_k, filter=filters.to_pinecone() if filters else None
         )
         searched = self._clock()
@@ -274,6 +279,7 @@ class Retriever:
             min_score=self.min_score,
             insufficient_evidence=passing < MIN_PASSING_CHUNKS if rerank else None,
             reranker_revision=self._reranker.revision if rerank else None,
+            pinecone_retries=index.retries - retries_before,
             timings=RetrievalTimings(
                 encode_ms=(encoded - started) * 1000,
                 vector_search_ms=(searched - encoded) * 1000,

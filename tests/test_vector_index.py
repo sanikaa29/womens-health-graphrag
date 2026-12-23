@@ -107,6 +107,17 @@ def test_transient_errors_are_retried(error: Exception) -> None:
     assert client.data.upserts == [1]
 
 
+def test_retries_are_counted() -> None:
+    client = FakePinecone(existing={"womens-health": (DIMENSION, "dotproduct")})
+    index = make_index(client)
+    client.data.failures["upsert"] = [PineconeTimeoutError("timed out")] * 2
+
+    index.upsert([vector(1)])
+    index.upsert([vector(2)])
+
+    assert index.retries == 2
+
+
 def test_retries_give_up_after_max_attempts() -> None:
     client = FakePinecone(existing={"womens-health": (DIMENSION, "dotproduct")})
     client.data.failures["upsert"] = [ApiError("unavailable", 503)] * MAX_ATTEMPTS

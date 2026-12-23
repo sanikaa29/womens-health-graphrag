@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.config import PROCESSED_DIR, Settings, get_settings, load_conditions
 from backend.graph.queries import GraphUnavailableError
 from backend.llm import LLMError
+from backend.pipelines.agent_rag import build_agent_pipeline
 from backend.pipelines.graph_rag import build_graph_pipeline
 from backend.pipelines.schemas import HealthCheck, HealthResponse, QueryResponse
 from backend.pipelines.vector_rag import build_vector_pipeline
@@ -80,10 +81,14 @@ def create_app(
     settings_factory: Callable[[], Settings] = get_settings,
     pipeline_factory: Callable[[Settings], Pipeline] = build_vector_pipeline,
     graph_pipeline_factory: Callable[[Settings, Any], Pipeline] = build_graph_pipeline,
+    agent_pipeline_factory: Callable[[Settings, Any, Any, str | None], Pipeline] = (
+        build_agent_pipeline
+    ),
     conditions_factory: Callable[[Settings], set[str]] = available_conditions,
 ) -> FastAPI:
-    """The graph pipeline shares the vector pipeline's models. If it cannot be set up, the app
-    still serves the vector pipeline and reports itself degraded."""
+    """The graph and agent pipelines share the vector pipeline's models. If the graph pipeline
+    cannot be set up, the app still serves the vector pipeline, the agent answers on the vector
+    route, and the app reports itself degraded."""
     settings = settings_factory()
 
     @asynccontextmanager
@@ -103,8 +108,14 @@ def create_app(
         except (GraphUnavailableError, ValueError) as error:
             logger.warning("graph pipeline unavailable: %s", error)
             app.state.graph_error = str(error)
+        try:
+            agent = agent_pipeline_factory(settings, pipeline, graph, app.state.graph_error)
+        except ValueError as error:
+            logger.error("startup failed: %s", error)
+            raise RuntimeError(f"startup failed: {error}") from None
         app.state.pipeline = pipeline
         app.state.graph_pipeline = graph
+        app.state.agent_pipeline = agent
         app.state.conditions = conditions_factory(settings)
         try:
             yield
@@ -180,6 +191,10 @@ def create_app(
                 status_code=503, content={"detail": detail, "trace_id": _trace_id(request)}
             )
         return answer(graph, body, request)
+
+    @app.post("/query/agent")
+    def query_agent(body: QueryRequest, request: Request) -> QueryResponse:
+        return answer(request.app.state.agent_pipeline, body, request)
 
     @app.get("/health")
     def health(request: Request, condition: str = DEFAULT_CONDITION) -> JSONResponse:

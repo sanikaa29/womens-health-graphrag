@@ -1,0 +1,77 @@
+# Rules for the agent pipeline. Every pattern is a case-insensitive regular expression matched
+# against the question. No rule here calls an LLM.
+
+safety:
+  # Requests about the asker's own health: their symptoms, diagnosis, treatment or doses.
+  # General research questions ("What doses of metformin were used in trials?") pass.
+  patterns:
+    - '\bshould i\b'
+    - '\b(can|could|may|must) i\b'
+    - '\bdo i (have|need)\b'
+    - '\bam i\b'
+    - '\bi (have|had|think i have|was diagnosed|am taking|take|am on|got)\b'
+    - "\\bi'm (taking|on|pregnant|trying)\\b"
+    - '\b(my|for me|to me)\b'
+    - '\b(diagnose|treat|prescribe|help) me\b'
+  response: >-
+    This is a research tool that summarizes published studies on women's health. It cannot
+    advise on your own symptoms, diagnosis, treatment or doses. Please talk to a doctor or
+    another qualified health professional about your situation. You can ask a general research
+    question instead, for example "What do studies report about metformin and insulin
+    resistance in PCOS?"
+
+classify:
+  # Checked in this order; a question that matches none is open.
+  comparison:
+    - '\bvs\.?(?=\s)'
+    - '\bversus\b'
+    - '\bcompared (with|to)\b'
+    - '\bas (effective|safe|good) as\b'
+    - '\b(better|worse|safer|more effective|less effective) than\b'
+    # Or-questions between treatments: "Is spironolactone or metformin better ...?",
+    # "Which works better, letrozole or clomiphene?"
+    - '\bor\b.*\b(better|best|more effective|safer|preferred)\b'
+    - '\b(better|best|more effective|safer|preferred)\b.*\bor\b'
+    - '^which\b.*\bor\b'
+  risk:
+    - '\brisks?\b'
+    - '\bassociat'
+    - '\blink(ed|s)?\b'
+    - '\bcaus(e|es|ed|ing)\b'
+    - '\b(odds|likelihood|chance)\b'
+  fact:
+    - '^(what|which|who|when|where|how) (is|are|was|were|do|does|did)\b'
+    - '^(does|do|is|are|can|did|has|have)\b'
+
+plan:
+  # A comparison is split at the first separator; the text after an option, from one of the
+  # context markers on, is the context both options share.
+  separators:
+    - '\s+vs\.?\s+'
+    - '\s+versus\s+'
+    - '\s+compared (with|to)\s+'
+    - '\s+as (effective|safe|good) as\s+'
+    - '\s+(better|worse|safer|more effective|less effective) than\s+'
+    - '\s+or\s+'
+  context_markers: [for, in, "on", among, regarding, to, when, at, during]
+  # Words that end an option without starting the context, as in "metformin better for".
+  option_endings: [better, best, worse, safer, preferred, more, less, effective]
+  # Leading and filler words dropped from options and context.
+  drop_words: [is, are, does, do, which, what, how, should, compare, comparing, the, a, an, it,
+               works, work, better, best, for, in, of, "on", among, with, women, to, at, when,
+               during, regarding]
+  # Added to a query that does not name the condition.
+  condition_labels:
+    pcos: PCOS
+
+route:
+  # A finding counts only when it involves a concept the question names, other than the
+  # condition itself.
+  min_papers: 2
+  conflicting_to_graph: true
+  comparison_to_graph: true
+
+concepts:
+  # A concept whose name is made only of these words is not matched in a question: "as
+  # effective as" names no outcome, so "effective rate" must not match. Plurals are covered.
+  generic_words: [effective, effectiveness, efficacy, rate, outcome, result, effect]

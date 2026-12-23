@@ -4,10 +4,11 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.config import Settings
+from backend.config import Settings, load_agent_config
 from backend.graph.queries import GraphUnavailableError
 from backend.llm import LLMError
 from backend.main import TRACE_HEADER, create_app
+from backend.pipelines.agent_rag import AgentRAGPipeline
 from backend.pipelines.schemas import HealthCheck, QueryResponse
 from backend.pipelines.vector_rag import VectorRAGPipeline
 from backend.prompts.loader import Prompt
@@ -89,10 +90,20 @@ def make_app(pipeline: FakePipeline, graph: Any) -> Any:
             raise graph
         return graph
 
+    def agent_factory(settings: Settings, vector: Any, graph: Any, error: str | None) -> Any:
+        assert vector is pipeline
+        return AgentRAGPipeline(
+            vector=vector.inner,
+            graph=graph.inner if graph is not None else None,
+            config=load_agent_config(),
+            graph_error=error,
+        )
+
     return create_app(
         settings_factory=lambda: Settings(_env_file=None),
         pipeline_factory=lambda settings: pipeline,
         graph_pipeline_factory=graph_factory,
+        agent_pipeline_factory=agent_factory,
         conditions_factory=lambda settings: {"pcos"},
     )
 
@@ -374,3 +385,74 @@ def test_a_graph_pipeline_that_cannot_start_leaves_rag_serving(
     assert health.status_code == 200
     assert health.json()["status"] == "degraded"
     assert "graph pipeline unavailable" in caplog.text
+
+
+def test_agent_answers_with_its_route_and_trace(client: TestClient) -> None:
+    response = client.post(
+        "/query/agent", json={"question": "Does metformin improve insulin resistance in PCOS?"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["pipeline"] == "agent"
+    assert body["route"] == "graph"
+    assert [step["node"] for step in body["agent_trace"]] == [
+        "safety",
+        "classify",
+        "plan",
+        "retrieve",
+        "graph_lookup",
+        "route",
+        "synthesize",
+    ]
+    assert body["agent_trace"][5]["reason"] == (
+        "finding Metformin -> Insulin Resistance: 3 papers, Conflicting"
+    )
+    # The agent answers with the vector pipeline's LLM client, which the real app shares.
+    assert body["answer"] == ANSWER
+    assert body["prompt_version"] == "answer_graph_v1"
+    assert body["findings"][0]["grade"] == "Conflicting"
+    assert body["trace_id"] == response.headers[TRACE_HEADER]
+
+
+def test_agent_refuses_personal_requests(client: TestClient) -> None:
+    body = client.post(
+        "/query/agent", json={"question": "I have PCOS, should I take metformin?"}
+    ).json()
+
+    assert body["route"] == "safety"
+    assert "research tool" in body["answer"]
+    assert body["usage"]["input_tokens"] == 0
+
+
+def test_other_pipelines_carry_no_route_or_trace(client: TestClient) -> None:
+    for path in ("/query/rag", "/query/graphrag"):
+        body = client.post(path, json={"question": "Does metformin help?"}).json()
+        assert body["route"] is None
+        assert body["agent_trace"] is None
+
+
+def test_agent_answers_on_the_vector_route_when_neo4j_is_down(
+    client: TestClient, graph: FakeGraphPipeline
+) -> None:
+    graph.queries.error = GraphUnavailableError("Neo4j is unavailable: connection refused")
+
+    response = client.post(
+        "/query/agent", json={"question": "Does metformin improve insulin resistance in PCOS?"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["route"] == "vector"
+    assert body["answer"] == ANSWER
+    assert body["agent_trace"][4]["decision"] == "unavailable"
+    assert body["warnings"][0].startswith("Graph unavailable, answered from vector search")
+
+
+def test_agent_answers_when_the_graph_pipeline_could_not_start(pipeline: FakePipeline) -> None:
+    app = make_app(pipeline, GraphUnavailableError("NEO4J_PASSWORD is not set"))
+    with TestClient(app) as client:
+        body = client.post("/query/agent", json={"question": "Does metformin help?"}).json()
+
+    assert body["route"] == "vector"
+    assert body["agent_trace"][4]["reason"] == "NEO4J_PASSWORD is not set"

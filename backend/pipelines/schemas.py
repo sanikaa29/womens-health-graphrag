@@ -84,9 +84,16 @@ class Subgraph(BaseModel):
     edges: list[GraphEdge]
 
 
+class TraceStep(BaseModel):
+    node: str
+    decision: str
+    reason: str
+    ms: float
+
+
 class QueryResponse(BaseModel):
     trace_id: str
-    pipeline: Literal["vector", "graph"]
+    pipeline: Literal["vector", "graph", "agent"]
     question: str
     condition: str
     answer: str
@@ -102,6 +109,8 @@ class QueryResponse(BaseModel):
     models: ModelNames
     findings: list[FindingOut] | None = None
     graph: Subgraph | None = None
+    route: Literal["vector", "graph", "abstain", "safety"] | None = None
+    agent_trace: list[TraceStep] | None = None
 
 
 class HealthCheck(BaseModel):

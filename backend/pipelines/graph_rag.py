@@ -301,9 +301,9 @@ class GraphRAGPipeline:
         self.retriever = retriever
         self.queries = queries
         self.llm = llm
-        self._prompt = prompt
-        self._filler = filler
-        self._condition_keys = condition_keys
+        self.prompt = prompt
+        self.filler = filler
+        self.condition_keys = condition_keys
         self.model_lock = model_lock if model_lock is not None else threading.Lock()
         self._clock = clock
         self._concepts: dict[str, list[ConceptName]] = {}
@@ -328,7 +328,7 @@ class GraphRAGPipeline:
         with self.model_lock:
             if not self.retriever.models_loaded:
                 self.retriever.warm_up()
-        for condition in self._condition_keys:
+        for condition in self.condition_keys:
             try:
                 self.concepts(condition)
             except GraphUnavailableError as error:
@@ -365,8 +365,8 @@ class GraphRAGPipeline:
         matches = match_concepts(
             retrieval.question,
             self.concepts(condition),
-            self._filler,
-            self._condition_keys.get(condition),
+            self.filler,
+            self.condition_keys.get(condition),
         )
         # Seeds from a retrieval that found nothing relevant would only add noise.
         seeds = [] if insufficient else sorted({chunk.pmid for chunk in passing})
@@ -385,7 +385,7 @@ class GraphRAGPipeline:
                     sources.setdefault(paper.pmid, finding_citation(paper))
             generated = generate_answer(
                 self.llm,
-                self._prompt.text,
+                self.prompt.text,
                 build_graph_prompt(retrieval.question, findings, background),
                 sources,
             )
@@ -410,7 +410,7 @@ class GraphRAGPipeline:
             ),
             usage=generated.usage,
             finish_reason=generated.finish_reason,
-            prompt_version=self._prompt.id,
+            prompt_version=self.prompt.id,
             models=self.models,
             findings=[finding_out(finding) for finding in findings],
             graph=subgraph(findings),

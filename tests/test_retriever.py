@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from pinecone import PineconeTimeoutError
 
 from backend.config import Settings
 from backend.retrieval import retriever as retriever_module
@@ -151,7 +152,7 @@ class Setup:
 
     def index_for(self, namespace: str) -> VectorIndex:
         self.indexes_made.append(namespace)
-        return VectorIndex(self.client, "test", namespace, dimension=2)
+        return VectorIndex(self.client, "test", namespace, dimension=2, sleep=lambda _: None)
 
     def store_for(self, condition: str) -> ChunkStore:
         store = ChunkStore(self.store_path)
@@ -189,6 +190,18 @@ def test_results_are_ordered_by_rerank_score_with_one_chunk_per_paper(setup: Set
     assert result.candidates == 6
     assert result.reranked
     assert result.reranker_revision == "r1"
+
+
+def test_result_counts_pinecone_retries_of_this_call_only(setup: Setup) -> None:
+    retriever = setup.retriever()
+    setup.data.failures["query"] = [PineconeTimeoutError("timed out")] * 2
+
+    first = retriever.retrieve("metformin?", "pcos")
+    second = retriever.retrieve("metformin?", "pcos")
+
+    assert first.pinecone_retries == 2
+    assert second.pinecone_retries == 0
+    assert len(first.chunks) == 4
 
 
 def test_retrieved_chunk_carries_paper_and_chunk_fields(setup: Setup) -> None:
