@@ -1,6 +1,7 @@
 import argparse
 import datetime as dt
 import gc
+import json
 import logging
 import os
 import sys
@@ -16,9 +17,10 @@ from backend.config import (
     PROCESSED_DIR,
     QUESTION_MATCHING_PATH,
     Settings,
+    feature_flags,
     get_settings,
 )
-from backend.evaluation.cache import AnswerKey, EvalCache, ScoreKey, file_hash
+from backend.evaluation.cache import AnswerKey, EvalCache, ScoreKey, file_hash, reference_digest
 from backend.evaluation.dataset import (
     EVAL_QUESTIONS,
     ROUTER_HELDOUT,
@@ -166,8 +168,13 @@ def select_questions(
     return questions[:limit] if limit else questions
 
 
+class AskedQuestion(Protocol):
+    question: str
+    condition: str
+
+
 def answer_key(
-    question: EvalQuestion,
+    question: AskedQuestion,
     pipeline: str,
     *,
     llm: str,
@@ -188,7 +195,10 @@ def answer_key(
         prompt_versions=prompt_versions if uses_graph else {"answer": prompt_versions["answer"]},
         retriever_models=retriever_models,
         graph_fingerprint=graph_fingerprint if uses_graph else None,
-        config_hashes=config_hashes if uses_graph else {},
+        # Agent v2 flags such as hybrid retrieval change vector answers too.
+        config_hashes=config_hashes
+        if uses_graph
+        else {k: v for k, v in config_hashes.items() if k == "features"},
     )
 
 
@@ -252,6 +262,7 @@ def score(
             judge=judge,
             embeddings=embeddings,
             metrics_version=METRICS_VERSION,
+            reference=reference_digest(question),
         )
         cached = cache.get_scores(key)
         if cached is None:
@@ -307,6 +318,7 @@ def cached_rows(
             judge=judge,
             embeddings=embeddings,
             metrics_version=metrics_version,
+            reference=reference_digest(question),
         )
         cached = cache.get_scores(key)
         if cached is None:
@@ -475,6 +487,20 @@ def tracing_off(settings: Settings) -> Settings:
     return settings.model_copy(update={"langsmith_tracing": False})
 
 
+def config_hashes(settings: Settings) -> dict[str, str]:
+    """Rules and settings that change graph and agent answers. Agent v2 flags appear only when
+    enabled, so runs with every flag off keep the keys of earlier runs."""
+    hashes = {
+        "agent": file_hash(AGENT_PATH),
+        "question_matching": file_hash(QUESTION_MATCHING_PATH),
+        "graph_selection": SELECTION_VERSION,
+    }
+    flags = feature_flags(settings)
+    if flags:
+        hashes["features"] = json.dumps(flags, sort_keys=True)
+    return hashes
+
+
 def generation_stage(
     settings: Settings,
     questions: Sequence[EvalQuestion],
@@ -493,11 +519,7 @@ def generation_stage(
         },
         retriever_models=retriever.models.model_dump(),
         graph_fingerprint=read_graph_fingerprint(settings, "pcos"),
-        config_hashes={
-            "agent": file_hash(AGENT_PATH),
-            "question_matching": file_hash(QUESTION_MATCHING_PATH),
-            "graph_selection": SELECTION_VERSION,
-        },
+        config_hashes=config_hashes(settings),
         min_score=retriever.min_score,
         papers_extracted=papers_extracted(PROCESSED_DIR / "pcos"),
         router=[],

@@ -4,8 +4,10 @@ import pytest
 from pydantic import ValidationError
 
 from backend.config import (
+    FEATURE_DEFAULTS,
     Condition,
     Settings,
+    feature_flags,
     load_agent_config,
     load_concept_overrides,
     load_conditions,
@@ -316,3 +318,14 @@ def test_invalid_agent_patterns_fail_at_load(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="invalid pattern"):
         load_agent_config(path)
+
+
+def test_feature_flags_name_the_agent_v2_changes_and_none_for_v1() -> None:
+    v2 = Settings(_env_file=None, neo4j_password="x")
+    v1 = v2.model_copy(update=FEATURE_DEFAULTS)
+    assert feature_flags(v2) == {
+        "match_name_variants": True,
+        "abstention_guard": True,
+        "citation_verifier": "warn",
+    }
+    assert feature_flags(v1) == {}

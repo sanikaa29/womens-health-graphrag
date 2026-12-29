@@ -1,4 +1,5 @@
-from collections.abc import Callable, Iterable, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple, Protocol
 
 from neo4j import Driver, GraphDatabase, ManagedTransaction, unit_of_work
@@ -163,14 +164,19 @@ def condition_concept_key(mesh_id: str) -> str:
 
 
 class MatchRules(NamedTuple):
-    """Which concept names may match a question; see config/question_matching.yaml."""
+    """Which concept names may match a question; see config/question_matching.yaml. With
+    name_variants, hyphenated words also match their joined form ("pre-eclampsia" and
+    "preeclampsia")."""
 
     generic: frozenset[str] = frozenset()
     stopwords: frozenset[str] = frozenset()
     min_text_name_length: int = 1
+    name_variants: bool = False
 
     @classmethod
-    def from_config(cls, config: QuestionMatchingConfig) -> "MatchRules":
+    def from_config(
+        cls, config: QuestionMatchingConfig, *, name_variants: bool = False
+    ) -> "MatchRules":
         def words(values: list[str]) -> frozenset[str]:
             return content_words(" ".join(values), frozenset())
 
@@ -178,6 +184,7 @@ class MatchRules(NamedTuple):
             generic=words(config.generic_words),
             stopwords=words(config.stopwords),
             min_text_name_length=config.min_text_name_length,
+            name_variants=name_variants,
         )
 
     def usable(self, concept: ConceptName, name: str, name_words: frozenset[str]) -> bool:
@@ -185,6 +192,35 @@ class MatchRules(NamedTuple):
             return False
         linked = concept.key.startswith(f"{ENTITY_PREFIX}:")
         return linked or len(name.strip()) >= self.min_text_name_length
+
+
+_HYPHEN = re.compile(r"(?<=[^\W_])-(?=[^\W_])")
+
+
+def joined(text: str) -> str:
+    return _HYPHEN.sub("", text)
+
+
+def with_aliases(
+    concepts: Sequence[ConceptName],
+    by_key: Mapping[str, Sequence[str]],
+    by_name: Mapping[str, Sequence[str]],
+) -> list[ConceptName]:
+    """Concepts with extra aliases, looked up by key and by case-insensitive name."""
+    names = {name.lower(): list(aliases) for name, aliases in by_name.items()}
+    extended = []
+    for concept in concepts:
+        extra = [*by_key.get(concept.key, ()), *names.get(concept.name.lower(), ())]
+        known = {concept.name.lower(), *(a.lower() for a in concept.aliases)}
+        added = []
+        for alias in extra:
+            if alias.lower() not in known:
+                known.add(alias.lower())
+                added.append(alias)
+        extended.append(
+            concept.model_copy(update={"aliases": [*concept.aliases, *added]}) if added else concept
+        )
+    return extended
 
 
 def match_concepts(
@@ -199,17 +235,22 @@ def match_concepts(
     partial and Insulin Resistance is not. Names the rules reject never match."""
     rules = rules or MatchRules()
     words = content_words(question, filler)
+    if rules.name_variants:
+        words |= content_words(joined(question), filler)
     found: list[tuple[ConceptName, frozenset[str]]] = []
     for concept in concepts:
         best: frozenset[str] = frozenset()
         for name in (concept.name, *concept.aliases):
-            name_words = content_words(name, filler)
-            if (
-                rules.usable(concept, name, name_words)
-                and name_words <= words
-                and len(name_words) > len(best)
-            ):
-                best = name_words
+            variants = [content_words(name, filler)]
+            if rules.name_variants and joined(name) != name:
+                variants.append(content_words(joined(name), filler))
+            for name_words in variants:
+                if (
+                    rules.usable(concept, name, name_words)
+                    and name_words <= words
+                    and len(name_words) > len(best)
+                ):
+                    best = name_words
         if best:
             found.append((concept, best))
     return [

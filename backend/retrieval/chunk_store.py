@@ -263,6 +263,45 @@ class ChunkStore:
         )
         return [self._entity(row) for row in rows]
 
+    def mention_names(
+        self, *, types: Sequence[str], min_papers: int, min_length: int, min_share: float = 0.0
+    ) -> dict[tuple[str, str], list[str]]:
+        """How abstracts name each entity of the given types: lowercase mention texts used in at
+        least min_papers papers and for no other entity, keyed by (type, identifier). With
+        min_share, a text must also be tagged as the entity in at least that share of the
+        papers whose title or abstract contains it, so common words such as "ovarian" drop out."""
+        if not types:
+            return {}
+        rows = self._rows(
+            f"SELECT pmid, type, identifier, mentions FROM entities "
+            f"WHERE type IN ({', '.join('?' * len(types))})",
+            tuple(types),
+        )
+        papers: dict[str, dict[tuple[str, str], set[str]]] = {}
+        for row in rows:
+            for mention in json.loads(row["mentions"]):
+                text = " ".join(mention.lower().split())
+                if len(text) >= min_length:
+                    by_entity = papers.setdefault(text, {})
+                    by_entity.setdefault((row["type"], row["identifier"]), set()).add(row["pmid"])
+        documents = []
+        if min_share > 0:
+            rows = self._rows("SELECT title, abstract FROM papers")
+            documents = [" ".join(f"{r['title']} {r['abstract']}".lower().split()) for r in rows]
+        names: dict[tuple[str, str], list[str]] = {}
+        for text, by_entity in sorted(papers.items()):
+            if len(by_entity) != 1:
+                continue
+            ((entity, pmids),) = by_entity.items()
+            if len(pmids) < min_papers:
+                continue
+            if min_share > 0:
+                containing = sum(text in document for document in documents)
+                if containing and len(pmids) / containing < min_share:
+                    continue
+            names.setdefault(entity, []).append(text)
+        return names
+
     def get_relations(self, pmid: str) -> list[StoredRelation]:
         rows = self._rows(
             f"SELECT {_RELATION_COLUMNS} FROM relations WHERE pmid = ? ORDER BY id", (pmid,)

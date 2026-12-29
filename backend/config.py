@@ -88,6 +88,29 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
 
+    # Agent v2 changes, on by default. Values that differ from agent v1 become part of the
+    # evaluation answer cache key (see feature_flags).
+    match_name_variants: bool = True
+    abstention_guard: bool = True
+    citation_verifier: Literal["off", "warn"] = "warn"
+
+
+# The agent v1 behaviour, with every agent v2 change off.
+FEATURE_DEFAULTS: dict[str, object] = {
+    "match_name_variants": False,
+    "abstention_guard": False,
+    "citation_verifier": "off",
+}
+
+
+def feature_flags(settings: Settings) -> dict[str, object]:
+    """The agent v2 settings that differ from agent v1."""
+    return {
+        name: getattr(settings, name)
+        for name, default in FEATURE_DEFAULTS.items()
+        if getattr(settings, name) != default
+    }
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -273,10 +296,20 @@ def load_grading_config(path: Path = GRADING_PATH) -> GradingConfig:
     return GradingConfig.model_validate(_read_yaml(path))
 
 
+class MentionAliasConfig(BaseModel):
+    min_length: int = Field(default=4, ge=1)
+    min_papers: int = Field(default=3, ge=1)
+    min_share: float = Field(default=0.0, ge=0, le=1)
+    types: list[str] = Field(default_factory=list)
+
+
 class QuestionMatchingConfig(BaseModel):
     generic_words: list[str] = Field(default_factory=list)
     stopwords: list[str] = Field(default_factory=list)
     min_text_name_length: int = Field(default=1, ge=1)
+    # Used only with MATCH_NAME_VARIANTS.
+    mention_aliases: MentionAliasConfig = Field(default_factory=MentionAliasConfig)
+    synonyms: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def load_question_matching_config(path: Path = QUESTION_MATCHING_PATH) -> QuestionMatchingConfig:

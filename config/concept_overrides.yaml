@@ -29,6 +29,13 @@ merges:
       - txt:cocs
       - txt:oral contraceptive pills
 
+  # Text spellings of preeclampsia that stayed apart from the MeSH concept.
+  - canonical: ent:Disease:MESH:D011225
+    name: Pre-Eclampsia
+    members:
+      - txt:pre-eclampsia
+      - txt:preeclampsia (pe)
+
   # LDL and HDL in claims are the cholesterol measures.
   - canonical: txt:ldl-c
     name: LDL-C

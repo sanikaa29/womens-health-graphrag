@@ -21,6 +21,7 @@ from backend.graph.queries import (
     MatchedConcept,
     match_concepts,
 )
+from backend.pipelines.citations import verify_citations
 from backend.pipelines.graph_rag import (
     MAX_BACKGROUND,
     GraphRAGPipeline,
@@ -29,6 +30,7 @@ from backend.pipelines.graph_rag import (
     finding_citation,
     finding_out,
     select_findings,
+    strong_findings,
     subgraph,
 )
 from backend.pipelines.schemas import (
@@ -41,13 +43,18 @@ from backend.pipelines.schemas import (
     Usage,
 )
 from backend.pipelines.vector_rag import (
+    RETRIED_WARNING,
     GeneratedAnswer,
     VectorRAGPipeline,
     abstained,
+    abstention_retry_prompt,
     build_prompt,
     citation_for,
     generate_answer,
+    retry_note,
+    strong_sources,
 )
+from backend.prompts.loader import Prompt
 from backend.retrieval.retriever import (
     DEFAULT_TOP_N,
     RetrievalFilters,
@@ -295,9 +302,13 @@ class AgentRAGPipeline:
         graph: GraphRAGPipeline | None,
         config: AgentConfig,
         graph_error: str | None = None,
+        abstention_retry: Prompt | None = None,
+        citation_verifier: bool = False,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self.vector = vector
+        self.abstention_retry = abstention_retry
+        self.citation_verifier = citation_verifier
         self.graph = graph
         self._config = config
         self._graph_error = graph_error or "the graph pipeline is not set up"
@@ -499,6 +510,13 @@ class AgentRAGPipeline:
                 self.graph.prompt.text,
                 build_graph_prompt(state["question"], findings, background),
                 sources,
+                retry=retry_note(
+                    self.abstention_retry,
+                    lambda: (
+                        strong_findings(findings, state.get("matched_concepts", []))
+                        or strong_sources(passing, self.vector.retriever.min_score)
+                    ),
+                ),
             )
         else:
             generated = generate_answer(
@@ -506,6 +524,10 @@ class AgentRAGPipeline:
                 self.vector.prompt.text,
                 build_prompt(state["question"], passing),
                 {chunk.pmid: citation_for(chunk) for chunk in passing},
+                retry=retry_note(
+                    self.abstention_retry,
+                    lambda: strong_sources(passing, self.vector.retriever.min_score),
+                ),
             )
         update = {
             "generated": generated,
@@ -516,6 +538,8 @@ class AgentRAGPipeline:
         if route == "abstain":
             return update, "abstained", "no LLM call"
         decision = "model abstained" if generated.insufficient else "answered"
+        if RETRIED_WARNING in generated.warnings:
+            decision += " after one retry"
         return update, decision, f"{route} answer with {len(generated.citations)} citations"
 
     def _initial(
@@ -564,7 +588,7 @@ class AgentRAGPipeline:
         details = state.get("finding_details", []) if graph_route else []
         retrieval_ms = state.get("retrieval_ms", 0.0)
         graph_ms = state.get("graph_ms", 0.0)
-        return QueryResponse(
+        response = QueryResponse(
             trace_id=trace_id or uuid.uuid4().hex,
             pipeline="agent",
             question=state["question"],
@@ -590,6 +614,9 @@ class AgentRAGPipeline:
             route=route,
             agent_trace=state["agent_trace"],
         )
+        if self.citation_verifier:
+            response.warnings.extend(verify_citations(response))
+        return response
 
 
 def build_agent_pipeline(
@@ -599,5 +626,10 @@ def build_agent_pipeline(
     graph_error: str | None = None,
 ) -> AgentRAGPipeline:
     return AgentRAGPipeline(
-        vector=vector, graph=graph, config=load_agent_config(), graph_error=graph_error
+        vector=vector,
+        graph=graph,
+        config=load_agent_config(),
+        graph_error=graph_error,
+        abstention_retry=abstention_retry_prompt(settings),
+        citation_verifier=settings.citation_verifier == "warn",
     )

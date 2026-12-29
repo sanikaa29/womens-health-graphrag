@@ -14,3 +14,32 @@ stopwords: [a, an, and, as, at, by, for, from, in, into, is, it, of, "on", or, t
 # Names of text concepts (not linked to an entity) shorter than this are ignored, so "TO"
 # does not match the word "to". Linked entities keep short names such as "IR".
 min_text_name_length: 3
+
+# With MATCH_NAME_VARIANTS: how abstracts name each entity, from PubTator3 mentions. A mention
+# becomes an alias when it is at least min_length characters long, appears in at least
+# min_papers papers, names no other entity, and is tagged as that entity in at least min_share
+# of the papers whose title or abstract contains it ("ovarian" alone is mostly not a disease
+# name). Species are left out ("women", "patients").
+mention_aliases:
+  types: [Disease, Chemical, Gene]
+  min_length: 4
+  min_papers: 3
+  min_share: 0.5
+
+# With MATCH_NAME_VARIANTS: plain-language names for concepts, by concept name.
+synonyms:
+  Hypertension: [high blood pressure]
+  Abortion Spontaneous: [miscarry]
+  Autism Spectrum Disorder: [autism]
+  Breast Neoplasms: [breast cancer]
+  Ovarian Neoplasms: [ovarian cancer]
+  Endometrial Neoplasms: [endometrial cancer, uterine cancer]
+  Diabetes Mellitus Type 2: [type 2 diabetes]
+  Premature Birth: [preterm birth]
+  Sleep Apnea Obstructive: [sleep apnoea]
+  Cardiovascular Diseases: [heart disease]
+  Non-alcoholic Fatty Liver Disease: [fatty liver disease, NAFLD]
+  Infertility Female: [female infertility, subfertility]
+  Hirsutism: [excess hair growth]
+  Acne Vulgaris: [acne]
+  BMI: [body mass index]

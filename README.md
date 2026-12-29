@@ -37,7 +37,7 @@ This project tries three approaches on one corpus:
 | 4 | Agent pipeline with rule-based routing and traces | `POST /query/agent`, `python -m scripts.router_check` |
 | 5 | Evaluation: Ragas and custom metrics, bootstrap intervals, judge check | `make eval-generate`, `make eval-score` |
 | 6 | Web interface: query, agent trace, graph and evaluation pages; live and sample mode | `make frontend`, `GET /evaluations` |
-| later | More women's health conditions (planned) | – |
+| 7 | Agent v2: concept name variants, abstention retry, rule-based citation check; development set; evaluation v2 | `python -m scripts.dev_eval`, `python -m scripts.compare_runs` |
 
 ## Tech stack
 
@@ -200,12 +200,12 @@ Returns a run's summary and its per-question rows. Only folders directly under `
 2. **classify:** comparison, risk, fact or open, by pattern.
 3. **plan:** "A versus B for C" becomes one query per option with the shared context; otherwise the question itself.
 4. **retrieve:** vector retrieval per query, merged to the best chunk per paper.
-5. **graph_lookup:** concept matching and finding selection as in GraphRAG. Skipped when Neo4j is down.
+5. **graph_lookup:** concept matching and finding selection as in GraphRAG. Concept names also match by joined spelling ("pre-eclampsia" and "preeclampsia"), by PubTator mention text and by a short synonym list. Skipped when Neo4j is down.
 6. **route:**
    - graph: a finding links two concepts of the question and has at least 2 papers, is Conflicting, or answers the comparison head to head
    - vector: otherwise
    - abstain: retrieval is insufficient and no finding matches
-7. **synthesize:** the graph or vector prompt, then the citation check. This is the only LLM call.
+7. **synthesize:** the graph or vector prompt, then the citation checks. This is the only LLM call, except when the model abstains although the evidence is strong: it is then asked once more.
 
 Routing patterns and thresholds live in `config/agent.yaml`.
 
@@ -226,7 +226,7 @@ Method:
 - Intervals are 95% percentile bootstrap intervals over questions: 1,000 resamples, fixed seed.
 - Counts in brackets are the answers each metric applies to. Ragas metrics skip abstentions; an abstention on an answerable question scores 0 for answer correctness.
 
-Results:
+Results of the first evaluation, all three pipelines with agent v1 (the agent was then improved and evaluated again; see [Agent v2](#agent-v2)):
 
 | Metric | Vector | GraphRAG | Agent |
 |---|---|---|---|
@@ -276,13 +276,71 @@ Judge validation:
 - Weighted, about 94% of statements are supported by the hand labels against the judge's 96%, so faithfulness is likely overstated by about 0.02.
 - Twenty labels leave wide bounds on all of these figures.
 
-Known limitations:
+## Agent v2
 
-- **Generation variance:** answers from identical inputs can differ. On 17 pairs where the agent and GraphRAG had the same findings, sources and prompt, answer correctness differed by 0.10 on average. The intervals cover the choice of questions, not this variation.
-- **Abstentions with good sources:** GraphRAG, the agent and vector each abstained once although the key papers were among the retrieved sources.
-- **Router misses:** three misses (type 2 diabetes, endometrial cancer, preeclampsia) come from matching question words to concept names. The graph holds these findings under Diabetes Mellitus Type 2, Endometrial Neoplasms and Pre-Eclampsia.
+What changed in the agent (and in the shared pipeline code, so vector and GraphRAG answers use the same checks):
+
+- **Concept matching:** question words also match concept names by joined spelling ("pre-eclampsia" and "preeclampsia"), by PubTator mention text (at least 4 characters and 3 papers, unique to one concept, tagged in at least half of the papers whose title or abstract contains it) and by a hand-written list of 15 synonyms such as "high blood pressure" for Hypertension. The text spellings of preeclampsia were also merged into the MeSH concept in the graph.
+- **Abstention guard:** when the model replies that the sources do not answer the question although the evidence is strong (three sources well above the relevance threshold, or a finding with two or more papers linking two concepts of the question), it is asked once more. A second abstention stands.
+- **Citation check (warning only):** each cited sentence is compared with the text of the papers it cites. A warning is added when a number in the sentence is in none of them, or when the sentence shares few content words with them. The answer is not changed.
+
+Each change was tuned and measured on a separate development set (25 questions built from graph findings and 30 routing questions), not on the 40 test questions. Hybrid retrieval (BM25 keyword search fused with MedCPT by reciprocal rank fusion) was also tested there and not adopted: recall@8 of the findings' papers fell from 0.677 to 0.639.
+
+Agent v1 against agent v2 on the same 40 questions. Both runs used the same answer model, judge, judge settings and metric definitions. Paired differences use 1,000 bootstrap resamples with a fixed seed. Each difference counts only the questions both versions answered, so the 3 questions agent v1 abstained on are left out of the Ragas metrics; for answer correctness they count as 0 in v1.
+
+| Metric | Agent v1 | Agent v2 | Difference (v2 − v1) |
+|---|---|---|---|
+| Faithfulness | 0.96 [0.94, 0.98] (32) | 0.97 [0.96, 0.99] (35) | +0.01 [−0.02, +0.03] |
+| Context precision | 0.82 [0.76, 0.88] (32) | 0.82 [0.75, 0.87] (35) | −0.01 [−0.02, 0.00] |
+| Context recall | 0.96 [0.92, 0.99] (32) | 0.92 [0.87, 0.98] (35) | −0.02 [−0.05, 0.00] |
+| Response relevancy | 0.84 [0.77, 0.89] (32) | 0.86 [0.79, 0.90] (35) | +0.01 [−0.08, +0.10] |
+| Relevancy, no noncommittal penalty | 0.87 [0.84, 0.89] (32) | 0.89 [0.87, 0.91] (35) | +0.01 [−0.01, +0.04] |
+| Answer correctness | 0.58 [0.50, 0.65] (35) | 0.63 [0.59, 0.67] (35) | +0.06 [−0.00, +0.12] |
+| Citation precision | 0.90 [0.86, 0.94] (32) | 0.94 [0.91, 0.97] (35) | +0.04 [+0.003, +0.07] |
+| Contradiction recall | 9/10 | 8/10 | −0.10 [−0.33, 0.00] |
+
+| | Agent v1 | Agent v2 |
+|---|---|---|
+| Abstained on answerable questions | 3 of 35 | 0 of 35 |
+| Abstained on unanswerable questions | 5 of 5 | 5 of 5 |
+| Grades stated that match the graph | 43 of 43 | 43 of 43 (1 more not resolvable to a finding) |
+| Router, development set (30) | 24 | 27 |
+| Router, held-out set (30) | 25 | 27 |
+| Latency per answer, median / 95th percentile | 5.5 s / 8.9 s | 6.4 s / 11.2 s |
+
+What the intervals support:
+
+- **Citation precision rose** by 0.04, and its interval only just excludes 0 (lower bound +0.003). The answers were generated again for v2, so this difference also contains generation variance (see [Known limitations](#known-limitations)).
+- **Abstentions on answerable questions fell from 3 to 0.** The guard asked the model again on q01, q07 and q20, which v1 abstained on, and on q28; all four retried answers were scored with faithfulness 1.0. The 5 unanswerable questions were still declined.
+- **Answer correctness rose by 0.06, but the interval includes 0.** About 0.05 of the gain comes from the three former abstentions, which scored 0.46, 0.59 and 0.68 instead of 0.
+- **No other difference is supported.** Faithfulness, relevancy, context precision and context recall changed by 0.02 or less, and their intervals include or touch 0. Contradiction recall fell from 9 to 8 of 10. The change is q26, where both versions received the same findings but v2 cited 2 papers instead of 6. That is generation variance, not an effect of the changes.
+
+Routing:
+
+- **Development set:** 24 → 27 of 30. This is the cleaner result, since the questions were written before any change was made. Both counts were measured on the rebuilt graph.
+- **Held-out set:** 25 → 27 of 30. This set is not independent of the changes. The synonyms and the preeclampsia merge were chosen knowing its three concept-matching misses (type 2 diabetes, endometrial cancer, preeclampsia), which are now routed correctly. One definition question that v1 routed correctly (anti-Müllerian hormone) now goes to the graph, because the new matching finds a strong AMH finding.
+
+Citation check:
+
+- Checked offline on 70 earlier agent answers, it raised no warnings.
+- When one number in a cited sentence was changed, it flagged 14 of 18 sentences.
+- When a sentence's citation was swapped for another paper from the same answer, it flagged only 89 of 307. Papers cited in one answer share most of their vocabulary.
+- In the v2 run it raised one warning on 40 answers, and that was a false alarm: a source's 10.61% rounded to 10.6%.
+- It checks wording and numbers. It is not hallucination detection.
+
+Judge validation was not repeated for v2. The figures from the first run (above) were reused, since the judge, its settings and the faithfulness metric are unchanged.
+
+## Known limitations
+
+- **Generation variance:** answers from identical inputs can differ. On 17 pairs where the agent and GraphRAG had the same findings, sources and prompt, answer correctness differed by 0.10 on average. The intervals cover the choice of questions, not this variation, and the v1 against v2 comparison includes it.
+- **Vector and GraphRAG not re-evaluated:** their figures come from the first run. The abstention guard and the citation check now apply to them too.
+- **Definition and method questions:** questions that ask what a concept is, how it is measured or what doses trials use go to the graph when a strong or Conflicting finding links that concept to PCOS (three held-out and two development questions). The answer then reports findings rather than a definition or method.
+- **Concept matching:** the synonym list has 15 hand-written entries. Mention aliases need at least 3 papers and a 50% tagging rate, so rare spellings are still missed.
+- **Abstention guard:** "strong evidence" is decided from re-ranking scores and finding links. A retry costs one more LLM call, and a question whose strong sources are off-topic can still be retried.
+- **Citation check:** it catches changed numbers far better than citations to the wrong paper, and flags rounded numbers.
 - **Answer correctness:** true statements missing from the reference count as errors. This costs the graph-based answers most, because they report more findings.
-- **Judge:** its not-supported verdicts are unreliable (see above).
+- **Judge:** its not-supported verdicts are unreliable (see above), and it was validated on 20 labelled verdicts from the first run only.
+- **Small sets:** 40 test questions, 25 development answer questions and 30 development routing questions; intervals are wide, and a single question moves contradiction recall by 0.10.
 - **One chunk per paper:** retrieval keeps the best chunk of each paper, and 388 abstracts span more than one chunk, so a conclusion can be missing from the context.
 
 ## Observability
@@ -434,6 +492,8 @@ Scripts:
 .venv/bin/python -m scripts.ask "Is PCOS associated with depression?"       # vector answer
 .venv/bin/python -m scripts.compare "Is PCOS associated with depression?"   # all three pipelines
 .venv/bin/python -m scripts.router_check                                     # agent routes, no LLM
+.venv/bin/python -m scripts.dev_eval --label <name> --answers                # development set report
+.venv/bin/python -m scripts.compare_runs results/<run a> results/<run b>      # one pipeline across two runs
 .venv/bin/python -m scripts.claim_audit                                      # judge audit of sampled claims
 .venv/bin/python -m scripts.eval_review                                      # check references against cited abstracts
 .venv/bin/python -m scripts.judge_agreement results/<run>/judge_samples_labelled.csv
@@ -447,25 +507,6 @@ Evaluation options:
 - Each run writes `summary.md`, `summary.json`, `per_question.csv` and `judge_samples.csv` to `results/`.
 
 Tests that call real services are marked `integration` and skipped by default.
-
-## Next steps
-
-Agent improvements:
-
-- Match question words to concept names and synonyms (type 2 diabetes, endometrial cancer, preeclampsia)
-- Fewer abstentions when the retrieved sources are good
-- Better retrieval for definition questions
-
-Evaluation v2:
-
-- Include the reference answer in the score cache key
-- Leave grade-only statements out of faithfulness
-- Give the answer model and the judge whole abstracts, or at least the conclusion chunk
-- Label more not-supported judge verdicts
-
-Later:
-
-- More women's health conditions
 
 ## License
 

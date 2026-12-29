@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from backend.config import PROJECT_ROOT
+from backend.evaluation.dataset import EvalQuestion
 from backend.pipelines.schemas import QueryResponse
 
 CACHE_DIR = PROJECT_ROOT / "data" / "cache" / "eval"
@@ -33,9 +34,17 @@ class ScoreKey(BaseModel):
     judge: str
     embeddings: str
     metrics_version: str
+    # The question's reference answer and key papers, so that editing them scores again.
+    reference: str | None = None
 
     def digest(self) -> str:
-        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()[:24]
+        # Keys from before the reference was added hash as they did then.
+        return hashlib.sha256(self.model_dump_json(exclude_none=True).encode()).hexdigest()[:24]
+
+
+def reference_digest(question: EvalQuestion) -> str:
+    fields = question.model_dump(include={"reference", "key_pmids", "side_a_pmids", "side_b_pmids"})
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def file_hash(path: Path) -> str:

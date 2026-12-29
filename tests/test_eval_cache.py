@@ -1,6 +1,7 @@
+import hashlib
 from pathlib import Path
 
-from backend.evaluation.cache import AnswerKey, EvalCache, ScoreKey, file_hash
+from backend.evaluation.cache import AnswerKey, EvalCache, ScoreKey, file_hash, reference_digest
 from backend.evaluation.run_eval import answer_key, generate
 from tests.eval_fakes import question, response
 
@@ -84,3 +85,22 @@ def test_file_hash_follows_the_content(tmp_path: Path) -> None:
     path.write_text("x: 2\n")
 
     assert file_hash(path) != first
+
+
+def test_a_changed_reference_or_side_changes_the_score_key() -> None:
+    def score_key(**fields: object) -> str:
+        digest = reference_digest(question(**fields))
+        return ScoreKey(
+            answer="a", judge="j", embeddings="e", metrics_version="4", reference=digest
+        ).digest()
+
+    base = score_key()
+    assert score_key(reference="Metformin helps [PMID:111]. It is unsafe [PMID:222].") != base
+    assert score_key(type_="contested") != base
+    assert score_key(note="edited note") == base
+
+
+def test_score_keys_without_a_reference_hash_as_before() -> None:
+    legacy = ScoreKey(answer="a", judge="j", embeddings="e", metrics_version="4")
+    before = '{"answer":"a","judge":"j","embeddings":"e","metrics_version":"4"}'
+    assert legacy.digest() == hashlib.sha256(before.encode()).hexdigest()[:24]

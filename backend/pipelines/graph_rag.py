@@ -8,11 +8,13 @@ from contextlib import AbstractContextManager
 from typing import NamedTuple
 
 from backend.config import (
+    QuestionMatchingConfig,
     Settings,
     load_conditions,
     load_normalization_config,
     load_question_matching_config,
 )
+from backend.graph.keys import entity_key
 from backend.graph.queries import (
     Candidate,
     ConceptName,
@@ -25,7 +27,9 @@ from backend.graph.queries import (
     build_graph_queries,
     condition_concept_key,
     match_concepts,
+    with_aliases,
 )
+from backend.pipelines.citations import verify_citations
 from backend.pipelines.schemas import (
     PUBMED_URL,
     Citation,
@@ -44,11 +48,15 @@ from backend.pipelines.vector_rag import (
     Retrieval,
     VectorRAGPipeline,
     abstained,
+    abstention_retry_prompt,
     citation_for,
     format_sources,
     generate_answer,
+    retry_note,
+    strong_sources,
 )
 from backend.prompts.loader import Prompt, load_prompt
+from backend.retrieval.chunk_store import ChunkStore
 from backend.retrieval.retriever import DEFAULT_TOP_N, RetrievalFilters, RetrievedChunk
 
 logger = logging.getLogger(__name__)
@@ -171,6 +179,12 @@ def format_finding(number: int, finding: FindingDetail) -> str:
         lines.append(f'  Quote: "{paper.quote or ""}"')
         lines.append(f"  Cite as: [PMID:{paper.pmid}]")
     return "\n".join(lines)
+
+
+def strong_findings(findings: Sequence[FindingDetail], matches: Sequence[MatchedConcept]) -> bool:
+    """A finding backed by two or more papers that links two concepts of the question."""
+    keys = {m.key for m in matches}
+    return any(f.papers >= 2 and f.subject.key in keys and f.outcome.key in keys for f in findings)
 
 
 def build_graph_prompt(
@@ -309,6 +323,9 @@ class GraphRAGPipeline:
         filler: frozenset[str],
         condition_keys: Mapping[str, str],
         matching: MatchRules | None = None,
+        aliases: Callable[[str, list[ConceptName]], list[ConceptName]] | None = None,
+        abstention_retry: Prompt | None = None,
+        citation_verifier: bool = False,
         model_lock: AbstractContextManager[object] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
@@ -319,6 +336,9 @@ class GraphRAGPipeline:
         self.filler = filler
         self.condition_keys = condition_keys
         self.matching = matching or MatchRules()
+        self.aliases = aliases
+        self.abstention_retry = abstention_retry
+        self.citation_verifier = citation_verifier
         self.model_lock = model_lock if model_lock is not None else threading.Lock()
         self._clock = clock
         self._concepts: dict[str, list[ConceptName]] = {}
@@ -336,7 +356,10 @@ class GraphRAGPipeline:
         """Loaded once per condition; a failed load is retried on the next question."""
         with self._concepts_lock:
             if condition not in self._concepts:
-                self._concepts[condition] = self.queries.concept_names(condition)
+                concepts = self.queries.concept_names(condition)
+                if self.aliases is not None:
+                    concepts = self.aliases(condition, concepts)
+                self._concepts[condition] = concepts
             return self._concepts[condition]
 
     def warm_up(self) -> None:
@@ -404,10 +427,17 @@ class GraphRAGPipeline:
                 self.prompt.text,
                 build_graph_prompt(retrieval.question, findings, background),
                 sources,
+                retry=retry_note(
+                    self.abstention_retry,
+                    lambda: (
+                        strong_findings(findings, matches)
+                        or strong_sources(passing, retrieval.min_score)
+                    ),
+                ),
             )
         finished = self._clock()
 
-        return QueryResponse(
+        response = QueryResponse(
             trace_id=trace_id or uuid.uuid4().hex,
             pipeline="graph",
             question=retrieval.question,
@@ -431,21 +461,50 @@ class GraphRAGPipeline:
             findings=[finding_out(finding) for finding in findings],
             graph=subgraph(findings),
         )
+        if self.citation_verifier:
+            response.warnings.extend(verify_citations(response))
+        return response
+
+
+def alias_loader(
+    config: QuestionMatchingConfig, store_for: Callable[[str], ChunkStore]
+) -> Callable[[str, list[ConceptName]], list[ConceptName]]:
+    """Adds PubTator3 mention texts and the configured synonyms to the concept names."""
+
+    def load(condition: str, concepts: list[ConceptName]) -> list[ConceptName]:
+        rules = config.mention_aliases
+        mentions = store_for(condition).mention_names(
+            types=rules.types,
+            min_papers=rules.min_papers,
+            min_length=rules.min_length,
+            min_share=rules.min_share,
+        )
+        by_key = {
+            entity_key(kind, identifier): names for (kind, identifier), names in mentions.items()
+        }
+        return with_aliases(concepts, by_key, config.synonyms)
+
+    return load
 
 
 def build_graph_pipeline(settings: Settings, vector: VectorRAGPipeline) -> GraphRAGPipeline:
     """Shares the vector pipeline's retriever, LLM client and model lock, so the models load
     once."""
+    matching = load_question_matching_config()
+    variants = settings.match_name_variants
     return GraphRAGPipeline(
         retriever=vector.retriever,
         queries=build_graph_queries(settings),
         llm=vector.llm,
         prompt=load_prompt("answer_graph", settings.graph_answer_prompt_version),
         filler=frozenset(load_normalization_config().filler_words),
-        matching=MatchRules.from_config(load_question_matching_config()),
+        matching=MatchRules.from_config(matching, name_variants=variants),
+        aliases=alias_loader(matching, vector.retriever.chunk_store) if variants else None,
         condition_keys={
             key: condition_concept_key(condition.mesh_id)
             for key, condition in load_conditions().items()
         },
+        abstention_retry=abstention_retry_prompt(settings),
+        citation_verifier=settings.citation_verifier == "warn",
         model_lock=vector.model_lock,
     )

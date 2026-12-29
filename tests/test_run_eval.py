@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from backend.evaluation.cache import EvalCache, ScoreKey
+from backend.evaluation.cache import EvalCache, ScoreKey, reference_digest
 from backend.evaluation.dataset import ROUTER_HELDOUT
 from backend.evaluation.judge import JudgeUnavailableError, PromptTooLongError
 from backend.evaluation.run_eval import (
@@ -243,6 +243,7 @@ def test_rescore_failed_fills_only_cached_metrics_the_judge_failed_on(tmp_path: 
         judge="j",
         embeddings="e",
         metrics_version=METRICS_VERSION,
+        reference=reference_digest(question("q02")),
     )
     cache.put_scores(key, failed.model_dump())
 

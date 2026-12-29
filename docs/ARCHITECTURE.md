@@ -260,7 +260,12 @@ without calling the LLM.
 
 1. The same retrieval runs; its papers become seeds.
 2. Question words are matched to concept names and aliases (`config/question_matching.yaml`
-   ignores generic words such as "effective" or "rate" and very short text names).
+   ignores generic words such as "effective" or "rate" and very short text names). Three
+   sources of extra names: joined spellings ("pre-eclampsia" also matches "preeclampsia"),
+   PubTator mention texts of Disease, Chemical and Gene concepts (at least 4 characters, at
+   least 3 papers, unique to one concept, and tagged in at least half of the papers whose
+   title or abstract contains the text), and a list of 15 synonyms such as "high blood
+   pressure" for Hypertension. `MATCH_NAME_VARIANTS=false` turns all three off.
 3. Neo4j returns candidate findings that touch a matched concept or include a seed paper.
 4. Candidates are scored: one point per matched end concept (half for a partial match or the
    condition itself), half a point for a matched active comparator, a bonus for seed papers,
@@ -282,6 +287,22 @@ Every `[PMID:n]` in an answer is checked against the sources the pipeline actual
 Citations to any other PMID are removed, and factual sentences without a citation are reported
 as warnings. Truncated answers (the provider's token limit) are flagged.
 
+A second, rule-based check (`backend/pipelines/citations.py`, `CITATION_VERIFIER=warn`) reads
+each cited sentence against the text of the papers it cites: their retrieved chunks and titles,
+and for graph answers the quotes, concept names, grade and agreement of their findings. It adds
+a warning when a number in the sentence (a decimal, or an integer of two or more digits other
+than a year) appears in none of them, or when fewer than a quarter of the sentence's content
+words do. It never changes the answer and makes no LLM call.
+
+### Abstention retry (all pipelines)
+
+When the answer model replies that the sources do not answer the question although the
+evidence is strong, it is asked once more with `backend/prompts/abstention_retry_v1.md`, and the
+answer carries a warning saying so. Evidence is strong when three sources score at least 2.0
+above the relevance threshold, or, on the graph route, when a finding backed by two or more
+papers links two concepts of the question. A second abstention stands.
+`ABSTENTION_GUARD=false` turns the retry off.
+
 ## Agent
 
 The agent (`backend/pipelines/agent_rag.py`) is a LangGraph state graph with seven steps.
@@ -297,7 +318,7 @@ time in `agent_trace`.
 | 4. `retrieve` | Runs the shared retrieval for each query and merges the results to the best chunk per paper. |
 | 5. `graph_lookup` | Concept matching and finding selection as in GraphRAG. Skipped when Neo4j is down. |
 | 6. `route` | Chooses graph, vector or abstain (rules below). |
-| 7. `synthesize` | Answers with the graph or vector prompt, then runs the citation check. |
+| 7. `synthesize` | Answers with the graph or vector prompt, retries once if the model abstains on strong evidence, then runs the citation checks. |
 
 A selected finding counts for routing when at least two of its subject, outcome and comparator
 are concepts of the question (the condition included), and at least one of those is named in
@@ -311,7 +332,7 @@ not count for a question about how hyperandrogenism is measured. Then:
 
 When the graph is unavailable, the agent answers on the vector route, or abstains if
 retrieval is insufficient. Router accuracy is checked without the LLM on 20 development
-questions and 30 held-out questions.
+questions, 30 further development questions in `dev_router.jsonl`, and 30 held-out questions.
 
 ## Evaluation
 
@@ -326,6 +347,13 @@ with PMID citations and the key PMIDs; contested questions list the PMIDs on eac
 questions were written from vector search alone, without looking at the graph, and 9 were drawn
 from graph findings, so the set does not favour the graph. A review gate refuses to run on
 questions not marked reviewed, unless a pilot flag is given.
+
+Agent changes are tuned on a separate development set, never on these 40 questions:
+`dev_questions.jsonl` (25 questions built from graph findings, with the findings' papers as the
+relevant papers and, for contested questions, the papers on each side) and `dev_router.jsonl`
+(30 routing questions). `scripts.dev_eval` reports router accuracy, recall@8 and reciprocal rank
+of the relevant papers in retrieval (no LLM), and, with `--answers`, abstentions, both-sides
+citation on contested questions and citation-check warnings.
 
 ### Metrics
 
@@ -355,8 +383,9 @@ out of citation precision and checked by grade fidelity instead.
   writes `generation.json`. It also records the answer model, prompt versions, retriever model
   revisions, the graph fingerprint and config hashes.
 - **Stage B** (`make eval-score`) loads only the judge and the MedCPT query encoder, with Neo4j
-  stopped. Scores are cached per answer, judge and metrics version, so scoring resumes after an
-  interruption and a change of metric logic rescores everything.
+  stopped. Scores are cached per answer, reference answer, judge and metrics version, so
+  scoring resumes after an interruption, and a change of metric logic or of a reference
+  rescores the answers it affects.
 - **Report.** `summary.md` (by pipeline, by question type, by source, router accuracy, method
   notes), `summary.json` with the same numbers for the frontend, `per_question.csv`, and
   `judge_samples.csv` for hand-labelling judge verdicts (15 the judge called supported and 5 not
