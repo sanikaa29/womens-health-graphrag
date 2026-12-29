@@ -1,0 +1,30 @@
+# Reviewed changes to extracted claims, applied when the graph is built. A drop leaves out a
+# claim that is not a finding; a correction names the claim, the field, the corrected value and
+# why. A claim's type and direction can be corrected together. The build summary lists every
+# entry and whether it was applied; one whose claim is not in the build is reported, not applied.
+
+drops:
+  - claim_id: "40381996:c0"
+    reason: >-
+      A diagnostic accuracy figure, not a finding: "The pooled PPV estimate for the ICD
+      code-based case definitions was 88% (95% confidence interval 82-95%; I2 = 100%)."
+
+corrections:
+  - claim_id: "31087796:c3"
+    field: direction
+    value: improves
+    reason: >-
+      The paper says "metformin was better than COCP for fasting insulin (MD 4.00 [2.59, 5.41],
+      P = 0.00001)"; the extraction read the positive mean difference as worse.
+  - claim_id: "28732568:c5"
+    field: claim_type
+    value: treatment_effect
+    reason: &hdl >-
+      An oral contraceptive's effect, and higher HDL-C is better: "All studied OCs showed
+      similar effects on lipid profiles but with different timings, with products containing
+      CA, requiring 6months to raise high density lipoprotein-cholesterol (HDL-C) levels and
+      12months to increase triglycerides (TG)."
+  - claim_id: "28732568:c5"
+    field: direction
+    value: improves
+    reason: *hdl

@@ -1,0 +1,16 @@
+# How question words are matched to concept names in the graph, shared by GraphRAG and the
+# agent. A concept name or alias is ignored when it is too short to be reliable or carries no
+# topic of its own.
+
+# Names made only of these words name no topic: "as effective as" must not match a concept
+# called "effective rate". Plurals are covered.
+generic_words: [effective, effectiveness, efficacy, rate, outcome, result, effect]
+
+# Names made only of these words and the filler words of concept_normalization.yaml are
+# ignored: "Values measured" reduces to "measured".
+stopwords: [a, an, and, as, at, by, for, from, in, into, is, it, of, "on", or, the, to, with,
+            measured, assessed, used, reported]
+
+# Names of text concepts (not linked to an entity) shorter than this are ignored, so "TO"
+# does not match the word "to". Linked entities keep short names such as "IR".
+min_text_name_length: 3

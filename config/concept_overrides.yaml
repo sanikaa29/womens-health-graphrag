@@ -16,6 +16,7 @@ merges:
     name: Luteinizing Hormone
     members:
       - txt:luteinizing hormone
+      - txt:serum luteinizing hormone (lh)
 
   # Combined and plain oral contraceptive pills, as claims name them.
   - canonical: txt:oral contraceptives
@@ -33,10 +34,12 @@ merges:
     name: LDL-C
     members:
       - txt:ldl
+      - txt:ldl cholesterol
   - canonical: txt:hdl-c
     name: HDL-C
     members:
       - txt:hdl
+      - txt:hdl-cholesterol
 
   # A cumulative ovulation rate over several cycles is the ovulation rate trials report.
   - canonical: txt:ovulation rate
@@ -57,8 +60,108 @@ merges:
     members:
       - txt:cc
 
-# Pairs of concept keys, for example [ent:Disease:MESH:D007333, txt:homa-ir].
-separations: []
+  # The condition named in words joins its MeSH concept.
+  - canonical: ent:Disease:MESH:D011085
+    name: Polycystic Ovary Syndrome
+    members:
+      - txt:polycystic ovary syndrome
+
+  # Anthropometric and laboratory measures and their abbreviations. Rodent genes stay apart
+  # from the human ones, so animal and human findings are not pooled.
+  - canonical: txt:bmi
+    name: BMI
+    members:
+      - txt:body mass index
+  - canonical: ent:Gene:268
+    name: AMH
+    members:
+      - txt:anti-müllerian hormone
+  - canonical: txt:homa-ir
+    name: HOMA-IR
+    members:
+      - txt:homa-ir index
+      - txt:homa index
+      - txt:homa
+  - canonical: txt:free androgen index
+    name: Free androgen index
+    members:
+      - txt:fai
+      - txt:serum-free androgen index
+  - canonical: txt:waist circumference
+    name: Waist circumference
+    members:
+      - txt:wc
+  - canonical: txt:waist-to-hip ratio
+    name: Waist-to-hip ratio
+    members:
+      - txt:whr
+      - txt:waist-hip ratio
+      - txt:waist-to-hip ratio (whr)
+  - canonical: txt:total antioxidant capacity
+    name: Total antioxidant capacity
+    members:
+      - txt:tac
+  - canonical: txt:lh/fsh ratio
+    name: LH/FSH ratio
+    members:
+      - txt:lh/fsh
+      - txt:lh/follicle-stimulating hormone (fsh) ratio
+
+  # High-sensitivity CRP is kept apart from plain CRP.
+  - canonical: txt:hscrp
+    name: hs-CRP
+    members:
+      - txt:serum high-sensitivity c-reactive protein (hs-crp)
+
+  # PubTator3 tags TNF-alpha as the TNF gene; claims about it mean the cytokine's level.
+  - canonical: txt:tnf-α
+    name: TNF-α
+    members:
+      - ent:Gene:7124
+
+  # Pregnancy outcomes as trials report them.
+  - canonical: txt:clinical pregnancy rate
+    name: Clinical pregnancy rate
+    members:
+      - txt:clinical pregnancies
+  - canonical: txt:pregnancy rate
+    name: Pregnancy rate
+    members:
+      - txt:pregnancies
+  - canonical: txt:live birth rate
+    name: Live birth rate
+    members:
+      - txt:lbr
+  - canonical: txt:cumulative live birth rate
+    name: Cumulative live birth rate
+    members:
+      - txt:clbr
+  - canonical: ent:Disease:MESH:D000022
+    name: Abortion Spontaneous
+    members:
+      - txt:miscarriage rate
+      - txt:abortion rate
+
+  # Interventions and their abbreviations.
+  - canonical: txt:hiit
+    name: HIIT
+    members:
+      - txt:high intensity interval training
+  - canonical: txt:mict
+    name: MICT
+    members:
+      - txt:moderate-intensity continuous training
+  - canonical: txt:ketogenic diet
+    name: Ketogenic diet
+    members:
+      - txt:kd
+
+# Pairs of concept keys, for example [ent:Disease:MESH:D007333, txt:homa-ir]. Abbreviations
+# with two meanings: in this corpus BMI is body mass index and FET is frozen embryo transfer.
+separations:
+  - [txt:bmi, txt:behavioral modification intervention]
+  - [txt:bmi, txt:behavioural modification intervention]
+  - [txt:fet, txt:fresh embryo transfer]
 
 # Claim texts that always stay text concepts and are never linked to a PubTator3 entity,
 # compared by content words. PubTator3 tags "smoking" as Smoke Inhalation Injury.

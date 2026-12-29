@@ -5,8 +5,8 @@ from neo4j import Driver, GraphDatabase, ManagedTransaction, unit_of_work
 from neo4j.exceptions import AuthError, Neo4jError, ServiceUnavailable, SessionExpired
 from pydantic import BaseModel
 
-from backend.config import Settings
-from backend.graph.keys import entity_key
+from backend.config import QuestionMatchingConfig, Settings
+from backend.graph.keys import ENTITY_PREFIX, entity_key
 from backend.graph.normalize import content_words
 
 STANCES: dict[str, int | str] = {"+1": 1, "0": 0, "-1": -1, "mixed": "mixed"}
@@ -162,24 +162,53 @@ def condition_concept_key(mesh_id: str) -> str:
     return entity_key("Disease", f"MESH:{mesh_id}")
 
 
+class MatchRules(NamedTuple):
+    """Which concept names may match a question; see config/question_matching.yaml."""
+
+    generic: frozenset[str] = frozenset()
+    stopwords: frozenset[str] = frozenset()
+    min_text_name_length: int = 1
+
+    @classmethod
+    def from_config(cls, config: QuestionMatchingConfig) -> "MatchRules":
+        def words(values: list[str]) -> frozenset[str]:
+            return content_words(" ".join(values), frozenset())
+
+        return cls(
+            generic=words(config.generic_words),
+            stopwords=words(config.stopwords),
+            min_text_name_length=config.min_text_name_length,
+        )
+
+    def usable(self, concept: ConceptName, name: str, name_words: frozenset[str]) -> bool:
+        if not name_words - self.generic or not name_words - self.stopwords:
+            return False
+        linked = concept.key.startswith(f"{ENTITY_PREFIX}:")
+        return linked or len(name.strip()) >= self.min_text_name_length
+
+
 def match_concepts(
     question: str,
     concepts: Iterable[ConceptName],
     filler: frozenset[str],
     condition_key: str | None = None,
-    generic: frozenset[str] = frozenset(),
+    rules: MatchRules | None = None,
 ) -> list[MatchedConcept]:
     """Concepts whose name or an alias has all its content words in the question. A match whose
     words are a strict part of another match's is partial: in "insulin resistance", Insulin is
-    partial and Insulin Resistance is not. A name made only of generic words ("effective rate")
-    never matches."""
+    partial and Insulin Resistance is not. Names the rules reject never match."""
+    rules = rules or MatchRules()
     words = content_words(question, filler)
     found: list[tuple[ConceptName, frozenset[str]]] = []
     for concept in concepts:
         best: frozenset[str] = frozenset()
         for name in (concept.name, *concept.aliases):
             name_words = content_words(name, filler)
-            if name_words - generic and name_words <= words and len(name_words) > len(best):
+            if (
+                rules.usable(concept, name, name_words)
+                and name_words <= words
+                and len(name_words) > len(best)
+            ):
                 best = name_words
         if best:
             found.append((concept, best))

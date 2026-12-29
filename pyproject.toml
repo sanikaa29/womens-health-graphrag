@@ -16,3 +16,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra -m 'not integration'"
 markers = ["integration: tests that call real external services"]
+# ragas imports a deprecated langchain-community module on load.
+filterwarnings = ["ignore::DeprecationWarning:ragas.llms.base"]

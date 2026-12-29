@@ -26,6 +26,10 @@ class Replies(list[Any]):
     """Replies for successive calls about one paper; the last one repeats."""
 
 
+class Truncated(list[Any]):
+    """Claim items in a reply that stops at the output limit."""
+
+
 class FakeLLM:
     """Replies by PMID, read from the first sentence id in the prompt. A reply is a list of
     claim items, raw reply text, or an exception to raise."""
@@ -68,12 +72,13 @@ class FakeLLM:
         if isinstance(reply, Exception):
             raise reply
         text = reply if isinstance(reply, str) else json.dumps({"claims": reply})
+        finish_reason = "MAX_TOKENS" if isinstance(reply, Truncated) else self.finish_reason
         return LLMResult(
             text=text,
             input_tokens=100,
             output_tokens=20,
             model=self.model,
             latency_ms=5.0,
-            finish_reason=self.finish_reason,
+            finish_reason=finish_reason,
             cost_usd=0.0,
         )

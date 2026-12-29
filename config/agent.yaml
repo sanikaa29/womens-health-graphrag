@@ -70,8 +70,3 @@ route:
   min_papers: 2
   conflicting_to_graph: true
   comparison_to_graph: true
-
-concepts:
-  # A concept whose name is made only of these words is not matched in a question: "as
-  # effective as" names no outcome, so "effective rate" must not match. Plurals are covered.
-  generic_words: [effective, effectiveness, efficacy, rate, outcome, result, effect]

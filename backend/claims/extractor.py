@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -19,6 +20,8 @@ from backend.claims.verification import verify_claim
 from backend.llm import LLMResult
 from backend.prompts.loader import Prompt
 from backend.retrieval.records import Sentence, StoredEntity, StoredPaper
+
+logger = logging.getLogger(__name__)
 
 MAX_OUTPUT_TOKENS = 8192
 
@@ -70,15 +73,31 @@ class ClaimExtractor:
         entities: Sequence[StoredEntity],
     ) -> PaperExtraction:
         selected = select_sentences(sentences)
-        result = self._llm.generate(
-            self._prompt.text,
-            format_paper(paper, selected),
-            json_schema=self._schema,
-            max_output_tokens=MAX_OUTPUT_TOKENS,
-        )
+        result = self._generate(paper, selected)
+        results = [result]
         if result.truncated:
-            raise ExtractionError(f"reply truncated at {MAX_OUTPUT_TOKENS} output tokens")
-        items = _parse_items(result.text)
+            # Half the sentences need about half the output, so each half fits the same limit.
+            if len(selected) < 2:
+                raise ExtractionError(
+                    f"reply truncated at {MAX_OUTPUT_TOKENS} output tokens on a single sentence"
+                )
+            logger.info(
+                "%s: split retry after a reply truncated at %d output tokens",
+                paper.pmid,
+                MAX_OUTPUT_TOKENS,
+            )
+            middle = len(selected) // 2
+            halves = [
+                self._generate(paper, part) for part in (selected[:middle], selected[middle:])
+            ]
+            if any(half.truncated for half in halves):
+                raise ExtractionError(
+                    f"reply truncated at {MAX_OUTPUT_TOKENS} output tokens, also after a split"
+                )
+            results += halves
+            items = [item for half in halves for item in _parse_items(half.text)]
+        else:
+            items = _parse_items(result.text)
 
         meta = ExtractionMeta(
             model=result.model, prompt_version=self._prompt.id, extracted_at=self._now()
@@ -116,9 +135,17 @@ class ClaimExtractor:
             claims=claims,
             rejected=rejected,
             sentences_sent=len(selected),
-            input_tokens=result.input_tokens,
-            output_tokens=result.output_tokens,
-            latency_ms=result.latency_ms,
+            input_tokens=sum(r.input_tokens for r in results),
+            output_tokens=sum(r.output_tokens for r in results),
+            latency_ms=sum(r.latency_ms for r in results),
+        )
+
+    def _generate(self, paper: StoredPaper, selected: Sequence[Sentence]) -> LLMResult:
+        return self._llm.generate(
+            self._prompt.text,
+            format_paper(paper, selected),
+            json_schema=self._schema,
+            max_output_tokens=MAX_OUTPUT_TOKENS,
         )
 
 

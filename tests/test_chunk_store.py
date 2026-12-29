@@ -272,3 +272,11 @@ def test_pmids_by_tier_puts_newest_first_within_each_tier(store_path: Path) -> N
     build_store(store_path, **contents(papers=papers, sentences=all_sentences, chunks=[]))
     with ChunkStore(store_path) as store:
         assert store.pmids_by_tier() == ["4", "2", "6", "1", "5", "3"]
+
+
+def test_count_papers_mentioning_searches_titles_and_sentences(store: ChunkStore) -> None:
+    assert store.count_papers_mentioning(["title 1"]) == 1
+    assert store.count_papers_mentioning(["FIRST sentence"]) == 2
+    assert store.count_papers_mentioning(["glaucoma", "title 2"]) == 1
+    assert store.count_papers_mentioning(["glaucoma"]) == 0
+    assert store.count_papers_mentioning([]) == 0

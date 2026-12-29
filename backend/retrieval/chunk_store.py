@@ -284,6 +284,20 @@ class ChunkStore:
     def paper_count(self) -> int:
         return self._rows("SELECT COUNT(*) AS n FROM papers")[0]["n"]
 
+    def count_papers_mentioning(self, terms: Sequence[str]) -> int:
+        """Papers whose title or abstract contains any of the terms, ignoring case."""
+        if not terms:
+            return 0
+        patterns = [f"%{term.lower()}%" for term in terms]
+        matches = " OR ".join("lower(text) LIKE ?" for _ in patterns)
+        titles = " OR ".join("lower(title) LIKE ?" for _ in patterns)
+        rows = self._rows(
+            f"SELECT COUNT(*) AS n FROM papers WHERE ({titles}) "
+            f"OR pmid IN (SELECT pmid FROM sentences WHERE {matches})",
+            (*patterns, *patterns),
+        )
+        return rows[0]["n"]
+
     def study_types(self) -> dict[str, str]:
         """Study type of every paper, by PMID."""
         rows = self._rows("SELECT pmid, study_type FROM papers ORDER BY pmid")

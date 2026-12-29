@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from backend.claims.extractor import ClaimExtractor, ExtractionError, PaperExtraction
 from backend.claims.models import Claim, RejectedClaim
 from backend.config import PROCESSED_DIR, Settings, get_settings
-from backend.llm import LLMClient, LLMError, Provider
+from backend.llm import DailyQuotaError, LLMClient, LLMError, Provider, RateLimitError
 from backend.prompts.loader import load_prompt
 from backend.retrieval.chunk_store import STORE_FILENAME, ChunkStore
 from ingestion.s01_search_pubmed import display_path
@@ -29,6 +29,9 @@ PROMPT_NAME = "extract_claims"
 PROJECT_LOGGERS = ("ingestion", "backend")
 QUOTA_STATUS = 429
 MAX_CONSECUTIVE_QUOTA_ERRORS = 5
+# A per-minute limit that outlasts the client's own retries: wait and try the paper again.
+MAX_RATE_LIMIT_WAITS = 3
+DEFAULT_RATE_LIMIT_WAIT = 60.0
 
 
 class ClaimRun(BaseModel):
@@ -184,6 +187,7 @@ class RunStats(BaseModel):
     failed: int
     removed_lines: int
     stopped_on_quota: bool = False
+    daily_quota: bool = False
 
 
 def run_extraction(
@@ -197,26 +201,49 @@ def run_extraction(
     clock: Callable[[], float] = time.perf_counter,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     max_quota_errors: int = MAX_CONSECUTIVE_QUOTA_ERRORS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> RunStats:
-    """Extracts claims for each unfinished paper. Stops early after max_quota_errors papers in
-    a row fail with HTTP 429, since the rest would fail too until the quota resets."""
+    """Extracts claims for each unfinished paper. A per-minute limit is waited out and the
+    paper tried again; a daily quota stops the run at once. A quota error that names neither
+    stops the run after max_quota_errors papers in a row fail with it, since the rest would
+    fail too until the quota resets."""
     removed = files.remove_unfinished()
     if removed:
         logger.info("Removed %d claim lines left by an interrupted run", removed)
     finished = files.finished(model, prompt_version)
     todo = [pmid for pmid in pmids if pmid not in finished]
     processed = failed = quota_errors = 0
-    stopped_on_quota = False
+    stopped_on_quota = daily_quota = False
     for number, pmid in enumerate(todo, start=1):
         paper = store.get_paper(pmid)
         if paper is None:
             raise SystemExit(f"PMID {pmid} is not in the chunk store")
-        started = clock()
-        try:
-            extraction = extractor.extract(
-                paper, store.get_sentences(pmid), store.get_entities(pmid)
-            )
-        except (LLMError, ExtractionError) as error:
+        waits = 0
+        while True:
+            started = clock()
+            try:
+                extraction = extractor.extract(
+                    paper, store.get_sentences(pmid), store.get_entities(pmid)
+                )
+                error = None
+            except RateLimitError as limited:
+                if waits < MAX_RATE_LIMIT_WAITS:
+                    waits += 1
+                    delay = limited.retry_after or DEFAULT_RATE_LIMIT_WAIT
+                    logger.info(
+                        "[%d/%d] %s: per-minute limit, waiting %.0f s",
+                        number,
+                        len(todo),
+                        pmid,
+                        delay,
+                    )
+                    sleep(delay)
+                    continue
+                error = limited
+            except (LLMError, ExtractionError) as failure:
+                error = failure
+            break
+        if error is not None:
             failed += 1
             seconds = clock() - started
             logger.warning("[%d/%d] %s failed: %s", number, len(todo), pmid, error)
@@ -231,6 +258,9 @@ def run_extraction(
                     finished_at=now(),
                 )
             )
+            if isinstance(error, DailyQuotaError):
+                stopped_on_quota = daily_quota = True
+                break
             is_quota = isinstance(error, LLMError) and error.status_code == QUOTA_STATUS
             quota_errors = quota_errors + 1 if is_quota else 0
             if quota_errors >= max_quota_errors:
@@ -272,6 +302,7 @@ def run_extraction(
         failed=failed,
         removed_lines=removed,
         stopped_on_quota=stopped_on_quota,
+        daily_quota=daily_quota,
     )
 
 
@@ -451,7 +482,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             prompt_version=prompt.id,
         )
     print(format_summary(stats, summarize(files, pmids, client.model, prompt.id)))
-    if stats.stopped_on_quota:
+    if stats.daily_quota:
+        print(
+            "Stopped on the provider's daily quota (HTTP 429). Finished papers are kept; re-run "
+            "after the quota resets to continue."
+        )
+    elif stats.stopped_on_quota:
         print(
             f"Stopped after {MAX_CONSECUTIVE_QUOTA_ERRORS} quota errors (HTTP 429) in a row: "
             "the provider quota is exhausted. Finished papers are kept; re-run later to continue."

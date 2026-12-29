@@ -12,6 +12,7 @@ from backend.config import (
     load_evidence_weights,
     load_grading_config,
     load_normalization_config,
+    load_question_matching_config,
 )
 
 ENV_KEYS = (
@@ -294,7 +295,14 @@ def test_agent_rules_load() -> None:
     assert config.route.conflicting_to_graph and config.route.comparison_to_graph
     assert config.plan.condition_labels["pcos"] == "PCOS"
     assert "research tool" in config.safety.response
-    assert {"effective", "rate", "outcome"} <= set(config.concepts.generic_words)
+
+
+def test_question_matching_rules_load() -> None:
+    config = load_question_matching_config()
+
+    assert {"effective", "rate", "outcome"} <= set(config.generic_words)
+    assert {"to", "measured", "assessed", "used", "reported"} <= set(config.stopwords)
+    assert config.min_text_name_length == 3
 
 
 def test_invalid_agent_patterns_fail_at_load(tmp_path: Path) -> None:

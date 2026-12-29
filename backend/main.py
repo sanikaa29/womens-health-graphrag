@@ -22,6 +22,7 @@ from backend.retrieval.chunk_store import STORE_FILENAME
 from backend.retrieval.encoders import ModelNotCachedError
 from backend.retrieval.retriever import DEFAULT_TOP_N, RetrievalFilters, RetrieverError
 from backend.retrieval.vector_index import VectorIndexError
+from backend.tracing import Tracer
 
 logger = logging.getLogger(__name__)
 
@@ -85,11 +86,13 @@ def create_app(
         build_agent_pipeline
     ),
     conditions_factory: Callable[[Settings], set[str]] = available_conditions,
+    tracer_factory: Callable[[Settings], Tracer] = Tracer,
 ) -> FastAPI:
     """The graph and agent pipelines share the vector pipeline's models. If the graph pipeline
     cannot be set up, the app still serves the vector pipeline, the agent answers on the vector
     route, and the app reports itself degraded."""
     settings = settings_factory()
+    tracer = tracer_factory(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -164,23 +167,29 @@ def create_app(
             content={"detail": f"A service is unavailable: {error}", "trace_id": trace_id},
         )
 
-    def answer(pipeline: Pipeline, body: QueryRequest, request: Request) -> QueryResponse:
+    def answer(
+        name: str, pipeline: Pipeline, body: QueryRequest, request: Request
+    ) -> QueryResponse:
         if body.condition not in request.app.state.conditions:
             known = ", ".join(sorted(request.app.state.conditions)) or "none"
             raise HTTPException(
                 status_code=422, detail=f"unknown condition {body.condition!r}; known: {known}"
             )
-        return pipeline.run(
-            body.question,
-            body.condition,
-            top_n=body.top_n,
-            filters=body.filters,
-            trace_id=_trace_id(request),
-        )
+        trace_id = _trace_id(request)
+        with tracer.query(name, trace_id, body.question) as traced:
+            response = pipeline.run(
+                body.question,
+                body.condition,
+                top_n=body.top_n,
+                filters=body.filters,
+                trace_id=trace_id,
+            )
+            traced.finish(response)
+        return response
 
     @app.post("/query/rag")
     def query_rag(body: QueryRequest, request: Request) -> QueryResponse:
-        return answer(request.app.state.pipeline, body, request)
+        return answer("vector", request.app.state.pipeline, body, request)
 
     @app.post("/query/graphrag", response_model=None)
     def query_graphrag(body: QueryRequest, request: Request) -> QueryResponse | JSONResponse:
@@ -190,11 +199,11 @@ def create_app(
             return JSONResponse(
                 status_code=503, content={"detail": detail, "trace_id": _trace_id(request)}
             )
-        return answer(graph, body, request)
+        return answer("graph", graph, body, request)
 
     @app.post("/query/agent")
     def query_agent(body: QueryRequest, request: Request) -> QueryResponse:
-        return answer(request.app.state.agent_pipeline, body, request)
+        return answer("agent", request.app.state.agent_pipeline, body, request)
 
     @app.get("/health")
     def health(request: Request, condition: str = DEFAULT_CONDITION) -> JSONResponse:

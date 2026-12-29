@@ -5,7 +5,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.config import ConceptOverrides, NormalizationConfig, OverrideMerge
+from backend.config import (
+    ConceptOverrides,
+    NormalizationConfig,
+    OverrideMerge,
+    load_concept_overrides,
+    load_normalization_config,
+)
 from backend.graph.normalize import (
     ConceptRef,
     ConceptResolver,
@@ -475,3 +481,72 @@ def test_embedding_cache_encodes_each_name_once(tmp_path: Path) -> None:
     assert encoder.batches == [["a", "b"], ["c"], ["a"]]
     assert np.allclose(first["a"], [0.6, 0.8])
     assert set(second) == {"a", "c"}
+
+
+TNF_ALPHA = "TNF-\u03b1"
+
+
+def distinct_embeddings(names: Sequence[str]) -> dict[str, np.ndarray]:
+    """Orthogonal vectors, so no abbreviation reaches the threshold on its own."""
+    return {name: np.eye(len(names))[i] for i, name in enumerate(names)}
+
+
+def same_embeddings(names: Sequence[str]) -> dict[str, np.ndarray]:
+    return {name: np.array([1.0, 0.0]) for name in names}
+
+
+def test_reviewed_merges_join_abbreviations_spellings_and_tagged_genes() -> None:
+    abortion = ConceptRef(
+        "ent:Disease:MESH:D000022", "Abortion Spontaneous", "Disease", "MESH:D000022"
+    )
+    tnf = ConceptRef("ent:Gene:7124", "TNF", "Gene", "7124")
+    concepts = [
+        abortion,
+        tnf,
+        *texts(
+            "BMI", "body mass index", "free androgen index", "FAI", "miscarriage rate", TNF_ALPHA
+        ),
+    ]
+
+    result = normalize_concepts(
+        concepts, {}, {}, distinct_embeddings, load_normalization_config(), load_concept_overrides()
+    )
+
+    assert result.of("txt:body mass index") == "txt:bmi"
+    assert result.of("txt:fai") == "txt:free androgen index"
+    assert result.of("txt:miscarriage rate") == abortion.key
+    assert result.of(tnf.key) == f"txt:{TNF_ALPHA.lower()}"
+    assert result.source("txt:fai") == "override"
+
+
+def test_rodent_genes_stay_apart_from_the_human_concept() -> None:
+    human = ConceptRef("ent:Gene:268", "AMH", "Gene", "268")
+    rat = ConceptRef("ent:Gene:25378", "Amh", "Gene", "25378")
+    concepts = [human, rat, *texts("anti-Müllerian hormone")]
+
+    result = normalize_concepts(
+        concepts, {}, {}, distinct_embeddings, load_normalization_config(), load_concept_overrides()
+    )
+
+    assert result.of("txt:anti-müllerian hormone") == human.key
+    assert result.of(rat.key) == rat.key
+
+
+def test_an_abbreviation_with_two_meanings_never_chains_them() -> None:
+    # Even when every name looks alike, BMI stays body mass index and FET stays apart from
+    # fresh embryo transfer.
+    concepts = texts(
+        "BMI",
+        "body mass index",
+        "behavioral modification intervention",
+        "FET",
+        "fresh embryo transfer",
+    )
+
+    result = normalize_concepts(
+        concepts, {}, {}, same_embeddings, load_normalization_config(), load_concept_overrides()
+    )
+
+    assert result.of("txt:body mass index") == "txt:bmi"
+    assert result.of("txt:behavioral modification intervention") != "txt:bmi"
+    assert result.of("txt:fresh embryo transfer") != result.of("txt:fet")

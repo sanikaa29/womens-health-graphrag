@@ -13,8 +13,10 @@ CONDITIONS_PATH = CONFIG_DIR / "conditions.yaml"
 EVIDENCE_WEIGHTS_PATH = CONFIG_DIR / "evidence_weights.yaml"
 NORMALIZATION_PATH = CONFIG_DIR / "concept_normalization.yaml"
 OVERRIDES_PATH = CONFIG_DIR / "concept_overrides.yaml"
+CLAIM_CORRECTIONS_PATH = CONFIG_DIR / "claim_corrections.yaml"
 GRADING_PATH = CONFIG_DIR / "evidence_grading.yaml"
 AGENT_PATH = CONFIG_DIR / "agent.yaml"
+QUESTION_MATCHING_PATH = CONFIG_DIR / "question_matching.yaml"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 
 
@@ -49,9 +51,12 @@ class Settings(BaseSettings):
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen3:8b"
+    ollama_num_ctx: int | None = Field(default=None, gt=0)
 
     google_api_key: SecretStr | None = None
     gemini_model: str | None = "gemini-3.5-flash-lite"
+    # Below the free tier's 15 requests a minute, shared by every Gemini client in a process.
+    gemini_requests_per_minute: float = Field(default=14, gt=0)
 
     answer_llm_provider: Literal["gemini", "ollama"] = "gemini"
     answer_prompt_version: str = "v1"
@@ -66,10 +71,22 @@ class Settings(BaseSettings):
     # Claim extraction replies are longer than answers, so a local model needs more time.
     extraction_llm_read_timeout: float = Field(default=300.0, gt=0)
 
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
-
-    langsmith_api_key: SecretStr | None = None
+    # Optional LangSmith tracing of API queries; off by default and always off in evaluation.
     langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "womens-health-graphrag"
+    langsmith_endpoint: str = "https://api.smith.langchain.com"
+
+    # Evaluation: a local Ollama judge, which needs more time per call than an answer.
+    eval_judge_model: str = "qwen3:8b"
+    eval_judge_read_timeout: float = Field(default=300.0, gt=0)
+    eval_judge_num_ctx: int = Field(default=12288, gt=0)
+    eval_judge_max_output_tokens: int = Field(default=1024, gt=0)
+    # Faithfulness and answer correctness replies list every statement with a reason.
+    eval_judge_statement_output_tokens: int = Field(default=2048, gt=0)
+    eval_citation_prompt_version: str = "v2"
+
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
 
 
 @lru_cache
@@ -124,6 +141,38 @@ class ConceptOverrides(BaseModel):
     text_concepts: list[str] = Field(default_factory=list)
 
 
+class ClaimCorrection(BaseModel):
+    """One reviewed fix to an extracted claim: the claim, the field, the corrected value and
+    why. The value is checked against the claim's schema when it is applied."""
+
+    claim_id: str
+    field: Literal[
+        "claim_type",
+        "direction",
+        "significant",
+        "subject",
+        "comparator",
+        "outcome",
+        "population",
+        "effect_size",
+    ]
+    value: str | bool | None
+    reason: str = Field(min_length=1)
+
+
+class ClaimDrop(BaseModel):
+    """A reviewed claim left out of the graph because it is not a finding, such as a diagnostic
+    accuracy figure."""
+
+    claim_id: str
+    reason: str = Field(min_length=1)
+
+
+class ClaimCorrections(BaseModel):
+    drops: list[ClaimDrop] = Field(default_factory=list)
+    corrections: list[ClaimCorrection] = Field(default_factory=list)
+
+
 class GradeThreshold(BaseModel):
     min_weight: float = Field(ge=0)
     min_papers: int = Field(default=1, ge=1)
@@ -162,16 +211,11 @@ class RouteRules(BaseModel):
     comparison_to_graph: bool = True
 
 
-class ConceptRules(BaseModel):
-    generic_words: list[str] = Field(default_factory=list)
-
-
 class AgentConfig(BaseModel):
     safety: SafetyRules
     classify: ClassifyRules
     plan: PlanRules
     route: RouteRules
-    concepts: ConceptRules = Field(default_factory=ConceptRules)
 
 
 def load_agent_config(path: Path = AGENT_PATH) -> AgentConfig:
@@ -189,6 +233,24 @@ def load_agent_config(path: Path = AGENT_PATH) -> AgentConfig:
 
 def load_normalization_config(path: Path = NORMALIZATION_PATH) -> NormalizationConfig:
     return NormalizationConfig.model_validate(_read_yaml(path))
+
+
+def load_claim_corrections(path: Path = CLAIM_CORRECTIONS_PATH) -> ClaimCorrections:
+    corrections = ClaimCorrections.model_validate(_read_yaml(path))
+    keys = [(c.claim_id, c.field) for c in corrections.corrections]
+    repeated = sorted(
+        {f"{claim} {field}" for claim, field in keys if keys.count((claim, field)) > 1}
+    )
+    if repeated:
+        raise ValueError(f"{path}: corrected more than once: {', '.join(repeated)}")
+    dropped = [d.claim_id for d in corrections.drops]
+    twice = sorted({c for c in dropped if dropped.count(c) > 1})
+    if twice:
+        raise ValueError(f"{path}: dropped more than once: {', '.join(twice)}")
+    both = sorted(set(dropped) & {claim for claim, _ in keys})
+    if both:
+        raise ValueError(f"{path}: both dropped and corrected: {', '.join(both)}")
+    return corrections
 
 
 def load_concept_overrides(path: Path = OVERRIDES_PATH) -> ConceptOverrides:
@@ -209,3 +271,13 @@ def load_concept_overrides(path: Path = OVERRIDES_PATH) -> ConceptOverrides:
 
 def load_grading_config(path: Path = GRADING_PATH) -> GradingConfig:
     return GradingConfig.model_validate(_read_yaml(path))
+
+
+class QuestionMatchingConfig(BaseModel):
+    generic_words: list[str] = Field(default_factory=list)
+    stopwords: list[str] = Field(default_factory=list)
+    min_text_name_length: int = Field(default=1, ge=1)
+
+
+def load_question_matching_config(path: Path = QUESTION_MATCHING_PATH) -> QuestionMatchingConfig:
+    return QuestionMatchingConfig.model_validate(_read_yaml(path))

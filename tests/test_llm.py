@@ -9,8 +9,14 @@ from backend.llm import (
     GEMINI_THINKING_LEVEL,
     MAX_ATTEMPTS,
     MAX_OUTPUT_TOKENS,
+    MAX_RATE_LIMIT_WAIT,
+    DailyQuotaError,
     LLMClient,
     LLMError,
+    RateLimiter,
+    RateLimitError,
+    TransientLLMError,
+    shared_limiter,
 )
 
 API_KEY = "secret-gemini-key"
@@ -80,10 +86,14 @@ def ollama_reply(text: str = "Local answer.", done_reason: str = "stop") -> Fake
     )
 
 
-def client(session: FakeSession, **overrides: Any) -> LLMClient:
+def client(session: FakeSession, sleep: Any = lambda _: None, **overrides: Any) -> LLMClient:
     ticks = iter([10.0, 10.25])
     return LLMClient(
-        settings(**overrides), session=session, sleep=lambda _: None, clock=lambda: next(ticks)
+        settings(**overrides),
+        session=session,
+        sleep=sleep,
+        clock=lambda: next(ticks),
+        limiter=RateLimiter(60, sleep=lambda _: None),
     )
 
 
@@ -183,6 +193,14 @@ def test_ollama_request_and_result() -> None:
     assert result.text == "Local answer."
     assert (result.input_tokens, result.output_tokens) == (900, 150)
     assert (result.model, result.finish_reason, result.truncated) == ("local-test", "stop", False)
+
+
+def test_ollama_context_window_is_sent_when_set() -> None:
+    session = FakeSession(ollama_reply())
+
+    client(session, answer_llm_provider="ollama", ollama_num_ctx=16384).generate("s", "p")
+
+    assert session.calls[0]["json"]["options"]["num_ctx"] == 16384
 
 
 def test_ollama_length_limit_is_truncation() -> None:
@@ -332,3 +350,125 @@ def test_connection_errors_have_no_http_status() -> None:
     with pytest.raises(LLMError) as raised:
         client(FakeSession(error, error, error)).generate("s", "p")
     assert raised.value.status_code is None
+
+
+def quota_body(quota_id: str, retry_delay: str | None = "45s") -> dict[str, Any]:
+    """The shape of a real Gemini 429 body."""
+    details: list[dict[str, Any]] = [
+        {
+            "@type": "type.googleapis.com/google.rpc.Help",
+            "links": [{"url": "https://aistudio.google.com/docs/rate-limits"}],
+        },
+        {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [
+                {
+                    "quotaMetric": "generativelanguage.googleapis.com/"
+                    "generate_content_free_tier_requests",
+                    "quotaId": quota_id,
+                    "quotaDimensions": {"model": "gemini-test", "location": "global"},
+                    "quotaValue": "15",
+                }
+            ],
+        },
+    ]
+    if retry_delay is not None:
+        details.append(
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay}
+        )
+    return {
+        "error": {
+            "code": 429,
+            "message": "You exceeded your current quota.",
+            "status": "RESOURCE_EXHAUSTED",
+            "details": details,
+        }
+    }
+
+
+PER_MINUTE = "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"
+PER_DAY = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+
+
+def test_a_per_minute_limit_is_retried_after_the_delay_gemini_asks_for() -> None:
+    session = FakeSession(FakeResponse(429, quota_body(PER_MINUTE)), gemini_reply())
+    waits: list[float] = []
+
+    result = client(session, sleep=waits.append).generate("s", "p")
+
+    assert result.text == "Answer [PMID:1]."
+    assert waits == [45.0]
+
+
+def test_a_per_minute_limit_that_persists_raises_a_rate_limit_error() -> None:
+    limited = FakeResponse(429, quota_body(PER_MINUTE, "300s"))
+    waits: list[float] = []
+
+    with pytest.raises(RateLimitError) as raised:
+        client(FakeSession(*[limited] * MAX_ATTEMPTS), sleep=waits.append).generate("s", "p")
+
+    assert raised.value.retry_after == 300.0
+    assert raised.value.quota_ids == [PER_MINUTE]
+    assert waits == [MAX_RATE_LIMIT_WAIT] * (MAX_ATTEMPTS - 1)
+
+
+def test_a_daily_quota_is_not_retried() -> None:
+    session = FakeSession(FakeResponse(429, quota_body(PER_DAY, "80902s")))
+
+    with pytest.raises(DailyQuotaError) as raised:
+        client(session).generate("s", "p")
+
+    assert len(session.calls) == 1
+    assert raised.value.status_code == 429
+    assert raised.value.quota_ids == [PER_DAY]
+
+
+def test_a_429_without_quota_details_stays_transient() -> None:
+    quota = FakeResponse(429, {"error": {"message": "quota exceeded"}})
+
+    with pytest.raises(TransientLLMError) as raised:
+        client(FakeSession(quota, quota, quota)).generate("s", "p")
+
+    assert not isinstance(raised.value, RateLimitError | DailyQuotaError)
+
+
+def test_the_limiter_spaces_calls_evenly() -> None:
+    now = [100.0]
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(round(seconds, 4))
+        now[0] += seconds
+
+    limiter = RateLimiter(12, clock=lambda: now[0], sleep=sleep)
+
+    assert [limiter.wait() for _ in range(3)] == [0.0, 5.0, 5.0]
+    now[0] += 30.0
+    assert limiter.wait() == 0.0
+    assert slept == [5.0, 5.0]
+
+
+def test_every_gemini_request_waits_for_the_limiter() -> None:
+    class CountingLimiter(RateLimiter):
+        calls = 0
+
+        def wait(self) -> float:
+            self.calls += 1
+            return 0.0
+
+    limiter = CountingLimiter(14)
+    session = FakeSession(FakeResponse(503, {"error": "busy"}), gemini_reply())
+    llm = LLMClient(settings(), session=session, sleep=lambda _: None, limiter=limiter)
+
+    llm.generate("s", "p")
+
+    assert limiter.calls == 2
+
+
+def test_gemini_clients_for_one_model_share_a_limiter() -> None:
+    first = shared_limiter("gemini-shared-test", 14)
+
+    assert shared_limiter("gemini-shared-test", 30) is first
+    assert first.interval == pytest.approx(60 / 14)
+    assert shared_limiter("gemini-other-test", 14) is not first
+    assert Settings(_env_file=None).gemini_requests_per_minute == 14

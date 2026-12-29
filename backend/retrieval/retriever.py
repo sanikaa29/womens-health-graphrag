@@ -159,6 +159,13 @@ class Retriever:
         self._indexes: dict[str, VectorSearch] = {}
         self._stores: dict[str, ChunkStore] = {}
 
+    @property
+    def query_encoder(self) -> QueryEncoder:
+        return self._encoder
+
+    def chunk_store(self, condition: str) -> ChunkStore:
+        return self._store(condition)
+
     def close(self) -> None:
         for store in self._stores.values():
             store.close()
@@ -330,6 +337,22 @@ def query_encoder_revision(settings: Settings, processed_dir: Path) -> str:
     return revision
 
 
+def build_query_encoder(
+    settings: Settings, processed_dir: Path = PROCESSED_DIR
+) -> tuple[MedCPTEncoder, str]:
+    """The query encoder alone, named with its revision; the article encoder is never loaded."""
+    query_revision = query_encoder_revision(settings, processed_dir)
+    require_cached(settings.query_encoder_model, query_revision)
+    encoder = MedCPTEncoder.from_settings(
+        settings, query_revision=query_revision, loader=cached_loader(load_pretrained)
+    )
+    return encoder, query_encoder_name(settings, query_revision)
+
+
+def query_encoder_name(settings: Settings, revision: str) -> str:
+    return f"{settings.query_encoder_model}@{revision[:7]}"
+
+
 def build_retriever(
     settings: Settings, *, rerank: bool = True, processed_dir: Path = PROCESSED_DIR
 ) -> Retriever:
@@ -346,11 +369,7 @@ def build_retriever(
 
     # Serving never contacts the Hugging Face Hub: models and their revisions come from the
     # local cache, and a model that is not cached fails here rather than on the first question.
-    query_revision = query_encoder_revision(settings, processed_dir)
-    require_cached(settings.query_encoder_model, query_revision)
-    encoder = MedCPTEncoder.from_settings(
-        settings, query_revision=query_revision, loader=cached_loader(load_pretrained)
-    )
+    encoder, query_encoder = build_query_encoder(settings, processed_dir)
     reranker = None
     if rerank:
         reranker = MedCPTReranker.from_settings(
@@ -359,7 +378,7 @@ def build_retriever(
             loader=cached_loader(load_cross_encoder),
         )
     models = RetrieverModels(
-        query_encoder=f"{settings.query_encoder_model}@{query_revision[:7]}",
+        query_encoder=query_encoder,
         reranker=f"{reranker.model_name}@{(reranker.revision or '')[:7]}" if reranker else None,
     )
     return Retriever(

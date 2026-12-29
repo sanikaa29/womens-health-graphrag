@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from backend.config import load_question_matching_config
 from backend.graph.queries import (
     Candidate,
     ConceptLabel,
@@ -10,6 +11,7 @@ from backend.graph.queries import (
     EvidenceLink,
     FindingDetail,
     GraphUnavailableError,
+    MatchRules,
     PaperEvidence,
     condition_concept_key,
     match_concepts,
@@ -32,6 +34,7 @@ INSULIN = "ent:Chemical:MESH:D007328"
 IR = "ent:Disease:MESH:D007333"
 HIRSUTISM = "ent:Disease:MESH:D006628"
 OC = "txt:oral contraceptives"
+MATCHING = MatchRules.from_config(load_question_matching_config())
 CONCEPTS = [
     ConceptName(key=PCOS, name="Polycystic Ovary Syndrome", aliases=["PCOS"]),
     ConceptName(key=METFORMIN, name="Metformin", aliases=["metformin hydrochloride"]),
@@ -193,6 +196,7 @@ def make_graph_pipeline(
         prompt=PROMPT,
         filler=FILLER,
         condition_keys={"pcos": PCOS},
+        matching=MATCHING,
     )
 
 
@@ -214,6 +218,62 @@ def test_question_words_match_names_and_aliases() -> None:
         OC: (False, False),
         HIRSUTISM: (False, False),
     }
+
+
+def matched_names(question: str, concepts: list[ConceptName]) -> set[str]:
+    return {m.name for m in match_concepts(question, concepts, FILLER, PCOS, MATCHING)}
+
+
+def test_names_made_of_generic_words_do_not_match() -> None:
+    concepts = [
+        *CONCEPTS,
+        ConceptName(key="txt:effective rate", name="effective rate"),
+        ConceptName(key="txt:ovulation rate", name="Ovulation rate"),
+    ]
+
+    names = matched_names("Is metformin as effective as OCP for ovulation rate?", concepts)
+
+    assert "effective rate" not in names
+    assert {"Metformin", "Oral contraceptives", "Ovulation rate"} <= names
+
+
+def test_short_text_names_do_not_match_but_short_entity_names_do() -> None:
+    concepts = [
+        ConceptName(key="txt:to", name="TO"),
+        ConceptName(key=IR, name="Insulin Resistance", aliases=["IR"]),
+        ConceptName(key="txt:oc", name="OC"),
+    ]
+
+    assert matched_names("Is IR linked to OC use?", concepts) == {"Insulin Resistance"}
+
+
+def test_names_made_of_stopwords_and_filler_do_not_match() -> None:
+    concepts = [
+        ConceptName(key="txt:values measured", name="Values measured"),
+        ConceptName(key="txt:level of", name="level of"),
+        ConceptName(key=HIRSUTISM, name="Hirsutism"),
+    ]
+    filler = FILLER | {"value"}
+
+    matches = match_concepts(
+        "Which hormones are measured to assess hirsutism, and at what level of change?",
+        concepts,
+        filler,
+        PCOS,
+        MATCHING,
+    )
+
+    assert [m.name for m in matches] == ["Hirsutism"]
+
+
+def test_the_graph_pipeline_applies_the_matching_rules() -> None:
+    queries = FakeQueries(concepts=[*CONCEPTS, ConceptName(key="txt:er", name="effective rate")])
+    pipeline = make_graph_pipeline(queries, FakeLLM("No finding answers this [PMID:111]."))
+
+    pipeline.run("Is metformin as effective as OCP for hirsutism?", "pcos")
+
+    candidate_call = next(args for name, args in queries.calls if name == "candidates")
+    assert "txt:er" not in candidate_call[0]
 
 
 def test_matching_uses_the_normalization_rules() -> None:
@@ -288,6 +348,24 @@ def test_findings_comparing_a_subject_with_itself_are_left_out() -> None:
     )
 
     assert [s.candidate.finding_id for s in selected] == ["met>ir|vs:oc"]
+
+
+def test_findings_matching_only_the_condition_are_left_out() -> None:
+    question = "What are the Rotterdam criteria for diagnosing PCOS?"
+    matches = match_concepts(question, CONCEPTS, FILLER, PCOS)
+    assert [m.key for m in matches] == [PCOS]
+
+    selected = select_findings(
+        [
+            candidate("pcos>bmi", PCOS, "txt:bmi", papers=20, seeds=["111", "222"]),
+            candidate("a>b", "txt:a", "txt:b", papers=1, seeds=["111", "222"]),
+        ],
+        matches,
+    )
+
+    # The PCOS -> BMI finding touches the question only through PCOS; a finding found through
+    # the seed papers alone is kept, as before.
+    assert [s.candidate.finding_id for s in selected] == ["a>b"]
 
 
 def test_selection_keeps_five_and_ignores_seeds_when_asked() -> None:

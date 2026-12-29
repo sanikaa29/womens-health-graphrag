@@ -15,7 +15,6 @@ from backend.config import (
     Settings,
     load_agent_config,
 )
-from backend.graph.normalize import content_words
 from backend.graph.queries import (
     FindingDetail,
     GraphUnavailableError,
@@ -305,9 +304,6 @@ class AgentRAGPipeline:
         self._clock = clock
         self._safety = _compile(config.safety.patterns)
         self._classifier = Classifier(config.classify)
-        self._generic = frozenset(
-            content_words(" ".join(config.concepts.generic_words), frozenset())
-        )
         self._full = self._build(with_answer=True)
         self._decide = self._build(with_answer=False)
 
@@ -441,7 +437,7 @@ class AgentRAGPipeline:
                 self.graph.concepts(condition),
                 self.graph.filler,
                 self.graph.condition_keys.get(condition),
-                self._generic,
+                self.graph.matching,
             )
             seeds = (
                 []

@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 import numpy as np
 from neo4j import Driver, GraphDatabase
 from neo4j.exceptions import AuthError, ServiceUnavailable
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.claims.models import Claim
 from backend.config import (
@@ -17,11 +17,13 @@ from backend.config import (
     NormalizationConfig,
     Settings,
     get_settings,
+    load_claim_corrections,
     load_concept_overrides,
     load_evidence_weights,
     load_grading_config,
     load_normalization_config,
 )
+from backend.graph.corrections import CorrectionResult, apply_corrections, correction_lines
 from backend.graph.findings import build_findings
 from backend.graph.loader import (
     GraphRows,
@@ -57,6 +59,7 @@ class BuildResult(BaseModel):
     counts: LoadCounts | None
     claims_skipped: dict[str, int]
     seconds: float
+    corrections: list[CorrectionResult] = Field(default_factory=list)
 
 
 def extraction_model(settings: Settings) -> str:
@@ -153,6 +156,7 @@ def format_summary(result: BuildResult, summary: GraphSummary) -> str:
         f"Relationships: {_counts([(c.name, c.count) for c in summary.relationships])}",
         f"Papers: {summary.papers:,} loaded, {summary.papers_with_claims:,} with claims",
         f"Claims skipped: {_counts(sorted(result.claims_skipped.items()))}",
+        *correction_lines(result.corrections),
         f"Claim concepts: {summary.entity_concepts:,} from entities "
         f"({summary.entity_concepts / total_concepts:.0%}), {summary.text_concepts:,} from text "
         f"({summary.text_concepts / total_concepts:.0%})",
@@ -220,6 +224,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     finished = read_finished_claims(
         directory / CLAIMS_FILENAME, directory / RUNS_FILENAME, model, prompt_version
     )
+    # Before the fingerprint, so a new correction triggers a rebuild.
+    corrected, corrections = apply_corrections(finished.claims, load_claim_corrections())
+    finished = finished.model_copy(update={"claims": corrected})
 
     with ChunkStore(store_path) as store:
         built_at = store.build_info().get(BUILT_AT_KEY, "")
@@ -266,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         counts=counts,
         claims_skipped=finished.skipped,
         seconds=time.perf_counter() - started,
+        corrections=corrections,
     )
     print(f"Model {model}, prompt {prompt_version}")
     print(format_summary(result, summary))

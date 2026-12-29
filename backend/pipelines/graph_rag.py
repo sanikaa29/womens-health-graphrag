@@ -7,7 +7,12 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from typing import NamedTuple
 
-from backend.config import Settings, load_conditions, load_normalization_config
+from backend.config import (
+    Settings,
+    load_conditions,
+    load_normalization_config,
+    load_question_matching_config,
+)
 from backend.graph.queries import (
     Candidate,
     ConceptName,
@@ -15,6 +20,7 @@ from backend.graph.queries import (
     GraphQueries,
     GraphUnavailableError,
     MatchedConcept,
+    MatchRules,
     PaperEvidence,
     build_graph_queries,
     condition_concept_key,
@@ -47,6 +53,8 @@ from backend.retrieval.retriever import DEFAULT_TOP_N, RetrievalFilters, Retriev
 
 logger = logging.getLogger(__name__)
 
+# Raise when the rules that choose findings change, so cached graph answers are not reused.
+SELECTION_VERSION = "2"
 MAX_FINDINGS = 5
 MAX_BACKGROUND = 5
 MIN_SCORE = 1.0
@@ -110,16 +118,21 @@ def select_findings(
     min_score: float = MIN_SCORE,
 ) -> list[ScoredFinding]:
     """Findings that link two matched concepts come first, then by score. Without seeds, only
-    findings that touch a matched concept are candidates. A finding whose comparator is its own
-    subject, such as letrozole combinations measured against letrozole alone, is left out: its
-    label would read as the subject compared with itself."""
+    findings that touch a matched concept are candidates. Two kinds are left out: a finding
+    whose comparator is its own subject, such as letrozole combinations measured against
+    letrozole alone, since its label would read as the subject compared with itself; and one
+    whose only matched concept is the condition, such as PCOS -> BMI on a question about the
+    Rotterdam criteria, since nearly every finding involves the condition."""
     by_key = {match.key: match for match in matches}
     scored = []
     for candidate in candidates:
         if candidate.comparator_key == candidate.subject_key:
             continue
         touched = {candidate.subject_key, candidate.outcome_key, candidate.comparator_key}
-        if not use_seeds and not touched & by_key.keys():
+        matched = touched & by_key.keys()
+        if matched and all(by_key[key].condition for key in matched):
+            continue
+        if not use_seeds and not matched:
             continue
         scored.append(score_candidate(candidate, by_key, use_seeds=use_seeds))
     ranked = sorted(
@@ -295,6 +308,7 @@ class GraphRAGPipeline:
         prompt: Prompt,
         filler: frozenset[str],
         condition_keys: Mapping[str, str],
+        matching: MatchRules | None = None,
         model_lock: AbstractContextManager[object] | None = None,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
@@ -304,6 +318,7 @@ class GraphRAGPipeline:
         self.prompt = prompt
         self.filler = filler
         self.condition_keys = condition_keys
+        self.matching = matching or MatchRules()
         self.model_lock = model_lock if model_lock is not None else threading.Lock()
         self._clock = clock
         self._concepts: dict[str, list[ConceptName]] = {}
@@ -367,6 +382,7 @@ class GraphRAGPipeline:
             self.concepts(condition),
             self.filler,
             self.condition_keys.get(condition),
+            self.matching,
         )
         # Seeds from a retrieval that found nothing relevant would only add noise.
         seeds = [] if insufficient else sorted({chunk.pmid for chunk in passing})
@@ -426,6 +442,7 @@ def build_graph_pipeline(settings: Settings, vector: VectorRAGPipeline) -> Graph
         llm=vector.llm,
         prompt=load_prompt("answer_graph", settings.graph_answer_prompt_version),
         filler=frozenset(load_normalization_config().filler_words),
+        matching=MatchRules.from_config(load_question_matching_config()),
         condition_keys={
             key: condition_concept_key(condition.mesh_id)
             for key, condition in load_conditions().items()

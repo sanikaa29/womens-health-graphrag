@@ -1,5 +1,5 @@
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -7,10 +7,12 @@ import pytest
 import ingestion.s06_extract_claims as s06
 from backend.claims.extractor import ClaimExtractor
 from backend.config import Settings
-from backend.llm import LLMError
+from backend.llm import DailyQuotaError, LLMError, RateLimitError
 from backend.prompts.loader import Prompt
 from backend.retrieval.chunk_store import STORE_FILENAME, ChunkStore, build_store
 from ingestion.s06_extract_claims import (
+    DEFAULT_RATE_LIMIT_WAIT,
+    MAX_RATE_LIMIT_WAITS,
     ClaimFiles,
     choose_papers,
     format_summary,
@@ -19,7 +21,7 @@ from ingestion.s06_extract_claims import (
     summarize,
 )
 from tests.factories import make_entity, make_sentences, make_stored_paper
-from tests.fake_llm import FakeLLM, Replies, claim_item
+from tests.fake_llm import FakeLLM, Replies, Truncated, claim_item
 
 PROMPT = Prompt(name="extract_claims", version="v1", text="Extract findings.")
 PMIDS = ["1", "2", "3"]
@@ -62,7 +64,13 @@ def good(pmid: str) -> list[dict[str, object]]:
     return [claim_item(pmid, 1, "Metformin reduced insulin resistance")]
 
 
-def run(llm: FakeLLM, store: ChunkStore, directory: Path, pmids: list[str] = PMIDS):
+def run(
+    llm: FakeLLM,
+    store: ChunkStore,
+    directory: Path,
+    pmids: list[str] = PMIDS,
+    sleep: Callable[[float], None] = lambda _: None,
+):
     files = ClaimFiles(directory)
     stats = run_extraction(
         ClaimExtractor(llm, PROMPT),
@@ -71,6 +79,7 @@ def run(llm: FakeLLM, store: ChunkStore, directory: Path, pmids: list[str] = PMI
         pmids,
         model=llm.model,
         prompt_version=PROMPT.id,
+        sleep=sleep,
     )
     return stats, files
 
@@ -402,3 +411,96 @@ def test_main_explains_a_quota_stop(
     assert len(llm.calls) == 5
     assert "quota is exhausted" in output
     assert "re-run later" in output
+
+
+def rate_limited(retry_after: float | None = 45.0) -> RateLimitError:
+    return RateLimitError(
+        "Gemini returned HTTP 429: per minute",
+        retry_after=retry_after,
+        quota_ids=["GenerateRequestsPerMinutePerProjectPerModel-FreeTier"],
+    )
+
+
+def test_a_per_minute_limit_is_waited_out_and_the_paper_retried(tmp_path: Path) -> None:
+    pmids = many_papers(tmp_path / STORE_FILENAME, 2)
+    replies = {
+        "1": Replies([rate_limited(), rate_limited(None), quote_item("1")]),
+        "2": quote_item("2"),
+    }
+    waits: list[float] = []
+
+    with ChunkStore(tmp_path / STORE_FILENAME) as store:
+        stats, files = run(FakeLLM(replies), store, tmp_path, pmids, sleep=waits.append)
+
+    assert waits == [45.0, DEFAULT_RATE_LIMIT_WAIT]
+    assert (stats.processed, stats.failed, stats.stopped_on_quota) == (2, 0, False)
+    assert files.finished("fake-model", PROMPT.id) == {"1", "2"}
+
+
+def test_a_per_minute_limit_that_persists_fails_the_paper(tmp_path: Path) -> None:
+    pmids = many_papers(tmp_path / STORE_FILENAME, 2)
+    llm = FakeLLM({"1": rate_limited(), "2": quote_item("2")})
+    waits: list[float] = []
+
+    with ChunkStore(tmp_path / STORE_FILENAME) as store:
+        stats, _ = run(llm, store, tmp_path, pmids, sleep=waits.append)
+
+    assert len(waits) == MAX_RATE_LIMIT_WAITS
+    assert [call["pmid"] for call in llm.calls] == ["1"] * (MAX_RATE_LIMIT_WAITS + 1) + ["2"]
+    assert (stats.processed, stats.failed, stats.stopped_on_quota) == (1, 1, False)
+
+
+def test_a_daily_quota_stops_the_run_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pmids = many_papers(tmp_path / "pcos" / STORE_FILENAME, 4)
+    daily = DailyQuotaError(
+        "Gemini returned HTTP 429: per day",
+        quota_ids=["GenerateRequestsPerDayPerProjectPerModel-FreeTier"],
+    )
+    llm = FakeLLM({"1": quote_item("1"), "2": daily, "3": quote_item("3"), "4": quote_item("4")})
+    monkeypatch.setattr(s06, "PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(s06, "build_client", lambda _settings, _provider: llm)
+    monkeypatch.setattr(s06, "get_settings", lambda: Settings(_env_file=None))
+
+    code = s06.main(["--condition", "pcos"])
+
+    assert code == 1
+    assert [call["pmid"] for call in llm.calls] == ["1", "2"]
+    assert "Stopped on the provider's daily quota" in capsys.readouterr().out
+    assert pmids == ["1", "2", "3", "4"]
+
+
+def test_a_truncated_paper_is_split_retried_and_recorded_as_finished(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    texts = ["Metformin reduced insulin resistance.", "Letrozole raised ovulation."]
+    build_store(
+        tmp_path / STORE_FILENAME,
+        papers=[make_stored_paper("9")],
+        sentences=make_sentences("9", [(None, text) for text in texts]),
+        chunks=[],
+        entities=[],
+        relations=[],
+        info={},
+    )
+    llm = FakeLLM(
+        {
+            "9": Replies(
+                [
+                    Truncated([]),
+                    [claim_item("9", 0, "Metformin reduced insulin resistance")],
+                    [claim_item("9", 1, "Letrozole raised ovulation")],
+                ]
+            )
+        }
+    )
+
+    with ChunkStore(tmp_path / STORE_FILENAME) as store, caplog.at_level("INFO"):
+        stats, files = run(llm, store, tmp_path, pmids=["9"])
+
+    assert (stats.processed, stats.failed) == (1, 0)
+    assert len(llm.calls) == 3
+    assert [c.claim_id for c in files.claims()] == ["9:c0", "9:c1"]
+    assert [(r.pmid, r.status, r.claims) for r in files.runs()] == [("9", "ok", 2)]
+    assert "9: split retry" in caplog.text

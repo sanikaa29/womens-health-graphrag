@@ -2,7 +2,7 @@ VENV := .venv
 BIN := $(VENV)/bin
 TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
-.PHONY: setup lint format test check ingest ingest-search ingest-metadata ingest-entities ingest-store index graph api neo4j-up neo4j-down
+.PHONY: setup lint format test check ingest ingest-search ingest-metadata ingest-entities ingest-store index graph api eval eval-generate eval-score ollama-restart neo4j-up neo4j-down
 
 # On machines that are neither macOS nor equipped with an NVIDIA GPU, the
 # CPU-only torch wheel is installed first; the pinned torch requirement is then
@@ -48,6 +48,21 @@ index:
 
 graph:
 	$(BIN)/python -m ingestion.s07_build_graph --condition pcos $(ARGS)
+
+eval:
+	$(BIN)/python -m backend.evaluation.run_eval $(ARGS)
+
+# Two stages that never run together: generation needs MedCPT, Pinecone and Neo4j; scoring
+# needs only the local judge and the query encoder.
+eval-generate:
+	$(BIN)/python -m backend.evaluation.run_eval --only-generate $(ARGS)
+
+eval-score:
+	$(BIN)/python -m backend.evaluation.run_eval --only-score $(ARGS)
+
+# Sets the judge's Ollama settings and restarts the app; needed again after a reboot.
+ollama-restart:
+	sh scripts/ollama_restart.sh
 
 api:
 	$(BIN)/uvicorn backend.main:app --reload --reload-dir backend --port 8000
