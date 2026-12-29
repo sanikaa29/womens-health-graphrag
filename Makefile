@@ -2,7 +2,7 @@ VENV := .venv
 BIN := $(VENV)/bin
 TORCH_CPU_INDEX := https://download.pytorch.org/whl/cpu
 
-.PHONY: setup lint format test check ingest ingest-search ingest-metadata ingest-entities ingest-store index graph api eval eval-generate eval-score ollama-restart neo4j-up neo4j-down
+.PHONY: setup lint format test check ingest ingest-search ingest-metadata ingest-entities ingest-store index graph api eval eval-generate eval-score ollama-restart neo4j-up neo4j-down frontend frontend-test frontend-samples
 
 # On machines that are neither macOS nor equipped with an NVIDIA GPU, the
 # CPU-only torch wheel is installed first; the pinned torch requirement is then
@@ -79,3 +79,21 @@ neo4j-up:
 
 neo4j-down:
 	docker compose down
+
+frontend/node_modules: frontend/package-lock.json
+	cd frontend && npm ci
+	@touch frontend/node_modules
+
+# Serves the UI on http://localhost:5173 and proxies /api to the backend on port 8000.
+frontend: frontend/node_modules
+	cd frontend && npm run dev
+
+frontend-test: frontend/node_modules
+	cd frontend && npm run lint
+	cd frontend && npm run format:check
+	cd frontend && npm run typecheck
+	cd frontend && npm test
+
+# Regenerates the committed sample snapshot in frontend/public/sample/ from the local caches.
+frontend-samples:
+	$(BIN)/python -m scripts.export_frontend_samples $(ARGS)

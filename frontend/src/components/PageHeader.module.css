@@ -1,0 +1,13 @@
+.header {
+  margin-bottom: var(--space-5);
+}
+
+.header h1 {
+  font-size: 22px;
+}
+
+.intro {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-muted);
+  max-width: 75ch;
+}

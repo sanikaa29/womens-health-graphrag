@@ -3,6 +3,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -12,6 +13,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import PROCESSED_DIR, Settings, get_settings, load_conditions
+from backend.evaluation.results import (
+    RESULTS_DIR,
+    EvaluationRun,
+    InvalidRunNameError,
+    RunInfo,
+    RunNotFoundError,
+    RunUnreadableError,
+    list_runs,
+    load_run,
+)
 from backend.graph.queries import GraphUnavailableError
 from backend.llm import LLMError
 from backend.pipelines.agent_rag import build_agent_pipeline
@@ -87,6 +98,7 @@ def create_app(
     ),
     conditions_factory: Callable[[Settings], set[str]] = available_conditions,
     tracer_factory: Callable[[Settings], Tracer] = Tracer,
+    results_dir: Path = RESULTS_DIR,
 ) -> FastAPI:
     """The graph and agent pipelines share the vector pipeline's models. If the graph pipeline
     cannot be set up, the app still serves the vector pipeline, the agent answers on the vector
@@ -204,6 +216,21 @@ def create_app(
     @app.post("/query/agent")
     def query_agent(body: QueryRequest, request: Request) -> QueryResponse:
         return answer("agent", request.app.state.agent_pipeline, body, request)
+
+    @app.get("/evaluations")
+    def evaluations() -> list[RunInfo]:
+        return list_runs(results_dir)
+
+    @app.get("/evaluations/{run}")
+    def evaluation(run: str) -> EvaluationRun:
+        try:
+            return load_run(run, results_dir)
+        except InvalidRunNameError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        except RunNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from None
+        except RunUnreadableError as error:
+            raise HTTPException(status_code=500, detail=str(error)) from None
 
     @app.get("/health")
     def health(request: Request, condition: str = DEFAULT_CONDITION) -> JSONResponse:

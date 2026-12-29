@@ -1,0 +1,13 @@
+[
+ {
+  "name": "eval_2026-12-27",
+  "date": "2026-12-28",
+  "questions": 40,
+  "pipelines": [
+   "vector",
+   "graph",
+   "agent"
+  ],
+  "metrics_version": "4"
+ }
+]

@@ -1,0 +1,102 @@
+.column {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.head h2 {
+  font-size: 17px;
+}
+
+.badges {
+  display: flex;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.section h3 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-muted);
+  margin-bottom: var(--space-2);
+}
+
+.warnings {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  list-style: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-low-soft);
+  color: var(--color-low);
+  font-size: 13px;
+}
+
+.citations {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: 13px;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.citationMeta {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.findings {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.timings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  font-size: 13px;
+}
+
+.timings dt {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.timings dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.status {
+  color: var(--color-text-muted);
+}
+
+.error {
+  color: var(--color-conflicting);
+  background: var(--color-conflicting-soft);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  margin: 0;
+}
+
+.disclaimer {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin: 0;
+}

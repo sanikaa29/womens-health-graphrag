@@ -9,7 +9,7 @@ Components:
 - Agent pipeline routed by LangGraph, choosing graph, vector or no answer per question
 - Evaluation with Ragas plus custom citation, grade and contradiction checks
 - Query tracing in LangSmith (optional)
-- React UI (Phase 6, in development; not yet on `main`)
+- React web interface: answers side by side, agent trace, findings graph and evaluation results, with a sample mode that needs no services
 
 This is a research tool, not medical advice.
 
@@ -36,7 +36,7 @@ This project tries three approaches on one corpus:
 | 3 | Claim extraction, evidence graph with grades, GraphRAG | `python -m ingestion.s06_extract_claims`, `make graph`, `POST /query/graphrag` |
 | 4 | Agent pipeline with rule-based routing and traces | `POST /query/agent`, `python -m scripts.router_check` |
 | 5 | Evaluation: Ragas and custom metrics, bootstrap intervals, judge check | `make eval-generate`, `make eval-score` |
-| 6 | Web interface (planned) | – |
+| 6 | Web interface: query, agent trace, graph and evaluation pages; live and sample mode | `make frontend`, `GET /evaluations` |
 | later | More women's health conditions (planned) | – |
 
 ## Tech stack
@@ -52,7 +52,8 @@ This project tries three approaches on one corpus:
 - **Gemini API or Ollama:** answer generation and claim extraction
 - **Ragas, local Ollama judge:** evaluation
 - **LangSmith:** optional tracing
-- **pytest, ruff:** tests, lint and format
+- **React, Vite, TypeScript, Cytoscape.js:** web interface
+- **pytest, ruff, Vitest, ESLint:** tests, lint and format
 
 ## System overview
 
@@ -76,7 +77,7 @@ flowchart LR
     V --> API[FastAPI]
     G --> API
     A --> API
-    API --> UI[React UI, planned]
+    API --> UI[React UI]
 ```
 
 ```mermaid
@@ -184,6 +185,14 @@ Rule-based routing between the graph, vector search and abstention.
 ### GET /health
 
 Reports the chunk store, Pinecone, models and Neo4j. The status is `ok`, `degraded` (graph unavailable) or `unavailable` (vector pipeline cannot answer).
+
+### GET /evaluations
+
+Lists the evaluation runs under `results/` that have a `summary.json`, newest first.
+
+### GET /evaluations/{run}
+
+Returns a run's summary and its per-question rows. Only folders directly under `results/` can be read.
 
 ## Agent pipeline
 
@@ -311,6 +320,7 @@ LANGSMITH_PROJECT=
 │   └── evaluation/        question set, Ragas scoring, judge, bootstrap, report
 ├── config/                conditions, evidence weights, grading, agent rules, concept overrides
 ├── docs/ARCHITECTURE.md   full design: schema, grading, routing, evaluation
+├── frontend/              React web interface and its sample snapshot
 ├── ingestion/             pipeline steps s01 to s07
 ├── scripts/               command-line tools (search, ask, compare, router check, audits)
 ├── tests/                 pytest suite
@@ -322,7 +332,9 @@ LANGSMITH_PROJECT=
 
 ## Running locally
 
-Requirements: Python 3.12 with uv, Docker, a Pinecone API key, a Gemini API key or Ollama, and an NCBI API key with a contact email.
+To try only the web interface, no services or keys are needed: with Node 24, run `VITE_DATA_MODE=sample make frontend` and open http://localhost:5173 (see [Web interface](#web-interface)).
+
+Requirements for the full system: Python 3.12 with uv, Docker, a Pinecone API key, a Gemini API key or Ollama, and an NCBI API key with a contact email.
 
 1. Configure. All settings live in `.env`; `.env.example` lists each one with its default.
 
@@ -373,6 +385,26 @@ Notes:
 - `make graph` skips the rebuild when claims and rules are unchanged; `make graph ARGS=--force` rebuilds anyway.
 - If Neo4j is down, `/query/graphrag` returns 503, `/query/rag` keeps working and `/query/agent` answers on the vector route.
 
+### Web interface
+
+The web interface lives in `frontend/` (React, Vite and TypeScript) and needs Node 24.
+
+```bash
+make frontend           # install on first run, then serve http://localhost:5173
+make frontend-test      # lint, format check, type check and tests
+make frontend-samples   # regenerate the sample snapshot
+```
+
+- Query page: one question to all three pipelines, answers side by side, with citations linked to PubMed, warnings, timings and, for GraphRAG and the agent, the graded findings with their supporting, contradicting and mixed papers.
+- Agent trace page: the agent's seven steps as a timeline, each with its decision, reason and time.
+- Graph page: the answer's findings, concepts and papers drawn with Cytoscape.js; edges from papers are coloured by how the paper bears on the finding, and clicking a node shows its details.
+- Evaluation page: a run's metric tables from its `summary.json` and the per-question scores from `per_question.csv`, filterable by pipeline and question type.
+- The dev server proxies `/api` to the backend on port 8000; `BACKEND_URL` overrides it.
+- Live mode: the interface calls the API.
+- Sample mode: when the backend does not answer its health check, the interface reads the committed snapshot in `frontend/public/sample/`: cached answers to 8 evaluation questions from all three pipelines, and the newest evaluation run.
+- `make frontend-samples` regenerates the snapshot from the local answer cache and `results/`. Source chunk text is left out; findings keep their one-sentence quotes. `ARGS="--ids all"` exports every cached question.
+- The header toggle switches between live and sample data; `VITE_DATA_MODE=sample` starts in sample mode.
+
 ## Pipeline and evaluation commands
 
 Make targets:
@@ -391,6 +423,9 @@ Make targets:
 | `make eval-score` | evaluation stage B: score cached answers with the local judge |
 | `make eval` | both stages in one run |
 | `make lint`, `make format`, `make test` | ruff and pytest |
+| `make frontend` | serve the web interface |
+| `make frontend-test` | frontend lint, format check, type check and tests |
+| `make frontend-samples` | regenerate the sample snapshot |
 
 Scripts:
 
@@ -430,7 +465,6 @@ Evaluation v2:
 
 Later:
 
-- Web interface with the findings subgraph (Phase 6)
 - More women's health conditions
 
 ## License

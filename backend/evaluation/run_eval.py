@@ -14,7 +14,6 @@ from pydantic import BaseModel
 from backend.config import (
     AGENT_PATH,
     PROCESSED_DIR,
-    PROJECT_ROOT,
     QUESTION_MATCHING_PATH,
     Settings,
     get_settings,
@@ -35,6 +34,7 @@ from backend.evaluation.report import (
     RunSettings,
     write_report,
 )
+from backend.evaluation.results import RESULTS_DIR
 from backend.evaluation.router_check import RouterDecision, load_router_questions
 from backend.evaluation.scoring import METRICS_VERSION, AnswerScores, Scorer, failed_metrics
 from backend.pipelines.graph_rag import SELECTION_VERSION
@@ -43,7 +43,6 @@ from backend.pipelines.schemas import QueryResponse
 logger = logging.getLogger(__name__)
 
 PIPELINES = ("vector", "graph", "agent")
-RESULTS_DIR = PROJECT_ROOT / "results"
 DEFAULT_TOP_N = 8
 GENERATION_FILE = "generation.json"
 

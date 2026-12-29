@@ -1,10 +1,12 @@
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.config import Settings, load_agent_config
+from backend.evaluation.report import write_report
 from backend.graph.queries import GraphUnavailableError
 from backend.llm import LLMError
 from backend.main import TRACE_HEADER, create_app
@@ -15,6 +17,7 @@ from backend.prompts.loader import Prompt
 from backend.retrieval.encoders import ModelNotCachedError
 from backend.retrieval.retriever import RetrievalFilters, RetrieverError
 from backend.retrieval.vector_index import VectorIndexError
+from tests.test_eval_report import COVERAGE, SETTINGS, decisions, rows
 from tests.test_graph_rag import (
     GRAPH_ANSWER,
     IR,
@@ -83,7 +86,7 @@ def graph(pipeline: FakePipeline) -> FakeGraphPipeline:
     return FakeGraphPipeline(pipeline)
 
 
-def make_app(pipeline: FakePipeline, graph: Any) -> Any:
+def make_app(pipeline: FakePipeline, graph: Any, results_dir: Path | None = None) -> Any:
     def graph_factory(settings: Settings, vector: Any) -> Any:
         assert vector is pipeline
         if isinstance(graph, Exception):
@@ -105,6 +108,7 @@ def make_app(pipeline: FakePipeline, graph: Any) -> Any:
         graph_pipeline_factory=graph_factory,
         agent_pipeline_factory=agent_factory,
         conditions_factory=lambda settings: {"pcos"},
+        results_dir=results_dir or Path("/nonexistent/results"),
     )
 
 
@@ -456,3 +460,24 @@ def test_agent_answers_when_the_graph_pipeline_could_not_start(pipeline: FakePip
 
     assert body["route"] == "vector"
     assert body["agent_trace"][4]["reason"] == "NEO4J_PASSWORD is not set"
+
+
+def test_evaluation_runs_are_listed_and_read_from_the_results_folder(
+    pipeline: FakePipeline, graph: FakeGraphPipeline, tmp_path: Path
+) -> None:
+    write_report(tmp_path / "pilot_2026-12-24", rows(), SETTINGS, decisions(), COVERAGE)
+    (tmp_path / "old_run").mkdir()
+    (tmp_path / "old_run" / "summary.md").write_text("# before summary.json")
+
+    with TestClient(make_app(pipeline, graph, tmp_path)) as client:
+        runs = client.get("/evaluations").json()
+        run = client.get("/evaluations/pilot_2026-12-24")
+        missing = client.get("/evaluations/old_run")
+        hidden = client.get("/evaluations/..%2Fsecrets")
+
+    assert [r["name"] for r in runs] == ["pilot_2026-12-24"]
+    assert run.status_code == 200
+    assert run.json()["summary"]["settings"]["date"] == SETTINGS.date
+    assert run.json()["per_question"][0]["question_id"] == "q01"
+    assert missing.status_code == 404
+    assert hidden.status_code in (404, 422)
