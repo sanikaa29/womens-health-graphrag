@@ -2,7 +2,21 @@
 
 This document describes how the system is built: the ingestion pipeline, the stores it fills, the
 claim graph and its grading rules, the three answering pipelines, the evaluation, and the design
-decisions behind them. The README covers setup and usage.
+decisions behind them, with the API, command and setup reference. Evaluation results are in
+[EVALUATION.md](EVALUATION.md).
+
+## Motivation
+
+Medical literature often disagrees with itself. A small observational study and a meta-analysis can point in opposite directions. Plain retrieval-augmented generation hides this in two ways:
+
+- It retrieves text chunks by similarity, so the answer reflects whichever papers ranked highest, not the balance of the evidence.
+- It does not show study quality, so a case report and a meta-analysis carry the same weight in the answer.
+
+This project tries three approaches on one corpus:
+
+1. **Vector RAG:** retrieve and re-rank abstract chunks, then answer with checked PubMed citations.
+2. **GraphRAG:** extract verified claims from each abstract and group them into findings. Grade each finding by the study designs behind it. Answer from the findings, stating the grades and both sides of any disagreement.
+3. **Agent RAG:** decide per question whether the graph, vector search or neither should answer, using rules, with a step-by-step trace of the decision.
 
 ## Contents
 
@@ -17,7 +31,15 @@ decisions behind them. The README covers setup and usage.
 9. [Agent](#agent)
 10. [Evaluation](#evaluation)
 11. [Operations](#operations)
-12. [Design decisions](#design-decisions)
+12. [API reference](#api-reference)
+13. [Observability](#observability)
+14. [Web interface](#web-interface)
+15. [Project structure](#project-structure)
+16. [Running the full system](#running-the-full-system)
+17. [Command reference](#command-reference)
+18. [Tech stack](#tech-stack)
+19. [Build phases](#build-phases)
+20. [Design decisions](#design-decisions)
 
 ## Data flow
 
@@ -235,6 +257,12 @@ grade.
 The representative claim of a paper on a finding is the one from a results section, with
 significance stated, with an effect size, earliest in the abstract.
 
+Corpus status after the build:
+
+- 3,000 papers, 3,498 chunks; 388 papers span more than one chunk
+- Claim extraction complete for all 3,000 papers: 14,170 claims kept, 696 rejected
+- 11,336 findings; 709 backed by two or more papers: High 338, Moderate 100, Low 41, Conflicting 230
+
 ## Pipelines
 
 All pipelines return the same response model (`backend/pipelines/schemas.py`): answer,
@@ -319,6 +347,17 @@ time in `agent_trace`.
 | 5. `graph_lookup` | Concept matching and finding selection as in GraphRAG. Skipped when Neo4j is down. |
 | 6. `route` | Chooses graph, vector or abstain (rules below). |
 | 7. `synthesize` | Answers with the graph or vector prompt, retries once if the model abstains on strong evidence, then runs the citation checks. |
+
+```mermaid
+flowchart LR
+    Q[question] --> safety
+    safety -->|personal medical request| fixed[fixed response]
+    safety --> classify --> plan --> retrieve --> graph_lookup --> route
+    route -->|graph| synthesize
+    route -->|vector| synthesize
+    route -->|abstain| none[insufficient evidence]
+    synthesize --> answer[answer, citations, trace]
+```
 
 A selected finding counts for routing when at least two of its subject, outcome and comparator
 are concepts of the question (the condition included), and at least one of those is named in
@@ -415,6 +454,238 @@ out of citation precision and checked by grade fidelity instead.
   and always off during evaluation.
 - **CI** (`.github/workflows/ci.yml`): lint and tests on pushes and pull requests to main, with
   CPU-only torch. Tests that call real services are marked `integration` and skipped.
+
+## API reference
+
+All three query endpoints take the same body: `question`, plus `condition` (default `pcos`), `top_n` (1 to 20, default 8) and `filters` (`year_from`, `year_to`, `study_types`). Every response carries an `X-Trace-Id` header.
+
+### POST /query/rag
+
+Vector retrieval, re-ranking, then an answer with checked citations.
+
+- `answer`, `citations` (PMID, title, year, study type, journal, URL)
+- `sources` (rank, vector score, re-rank score, evidence weight, low-relevance flag)
+- `insufficient_evidence`, `warnings`, `timings`, `usage`, `prompt_version`, `models`
+
+### POST /query/graphrag
+
+Concept matching against the graph, top findings first, re-ranked chunks as background.
+
+- Everything in the vector response
+- `findings` (subject, outcome, comparator, grade, agreement, direction, and supporting, contradicting and mixed papers with their quotes)
+- `graph` (nodes and edges of the findings subgraph)
+
+### POST /query/agent
+
+Rule-based routing between the graph, vector search and abstention.
+
+- The fields of the chosen route's response
+- `route` (`graph`, `vector`, `abstain` or `safety`)
+- `agent_trace` (per step: node, decision, reason, time)
+
+### GET /health
+
+Reports the chunk store, Pinecone, models and Neo4j. The status is `ok`, `degraded` (graph unavailable) or `unavailable` (vector pipeline cannot answer).
+
+### GET /evaluations
+
+Lists the evaluation runs under `results/` that have a `summary.json`, newest first.
+
+### GET /evaluations/{run}
+
+Returns a run's summary and its per-question rows. Only folders directly under `results/` can be read.
+
+## Observability
+
+- Every response carries a trace id, also returned as the `X-Trace-Id` header.
+- Responses include `timings` (retrieval, graph, generation, total) and `usage` (tokens, cost from configured prices).
+- The agent's `agent_trace` records each step's decision, reason and time, including the retrieval timing breakdown and Pinecone retries.
+- With LangSmith on, each query becomes one trace:
+  - tagged with pipeline, route and trace id
+  - containing the agent's LangGraph nodes and each Gemini call (prompt, answer, token counts, model)
+- API keys and other settings are never sent. Evaluation runs always turn tracing off.
+
+Optional LangSmith settings in `.env` (tracing is off by default; set `LANGSMITH_TRACING=true` and a key to turn it on):
+
+```bash
+LANGSMITH_TRACING=
+LANGSMITH_API_KEY=
+LANGSMITH_PROJECT=
+```
+
+## Web interface
+
+The web interface lives in `frontend/` (React, Vite and TypeScript) and needs Node 24.
+
+```bash
+make frontend           # install on first run, then serve http://localhost:5173
+make frontend-test      # lint, format check, type check and tests
+make frontend-samples   # regenerate the sample snapshot
+```
+
+- Query page: one question to all three pipelines, answers side by side, with citations linked to PubMed, warnings, timings and, for GraphRAG and the agent, the graded findings with their supporting, contradicting and mixed papers.
+- Agent trace page: the agent's seven steps as a timeline, each with its decision, reason and time.
+- Graph page: the answer's findings, concepts and papers drawn with Cytoscape.js; edges from papers are coloured by how the paper bears on the finding, and clicking a node shows its details.
+- Evaluation page: a run's metric tables from its `summary.json` and the per-question scores from `per_question.csv`, filterable by pipeline and question type.
+- The dev server proxies `/api` to the backend on port 8000; `BACKEND_URL` overrides it.
+- Live mode: the interface calls the API.
+- Sample mode: when the backend does not answer its health check, the interface reads the committed snapshot in `frontend/public/sample/`: cached answers to 8 evaluation questions from all three pipelines, and the newest evaluation run.
+- `make frontend-samples` regenerates the snapshot from the local answer cache and `results/`. Source chunk text is left out; findings keep their one-sentence quotes. `ARGS="--ids all"` exports every cached question.
+- The header toggle switches between live and sample data; `VITE_DATA_MODE=sample` starts in sample mode.
+
+## Project structure
+
+```
+.
+├── backend/
+│   ├── main.py            FastAPI app and endpoints
+│   ├── config.py          settings from .env and YAML loaders
+│   ├── llm.py             Gemini and Ollama clients
+│   ├── tracing.py         LangSmith tracing
+│   ├── retrieval/         encoders, Pinecone search, re-ranking, chunk store
+│   ├── claims/            claim extraction, selection and concept linking
+│   ├── graph/             Neo4j schema, loader, findings, grading, queries
+│   ├── pipelines/         vector, graph and agent pipelines
+│   ├── prompts/           versioned answer, extraction and judge prompts
+│   └── evaluation/        question set, Ragas scoring, judge, bootstrap, report
+├── config/                conditions, evidence weights, grading, agent rules, concept overrides
+├── docs/                ARCHITECTURE.md (design and reference), EVALUATION.md (results)
+├── frontend/              React web interface and its sample snapshot
+├── ingestion/             pipeline steps s01 to s07
+├── scripts/               command-line tools (search, ask, compare, router check, audits)
+├── tests/                 pytest suite
+├── data/                  raw, cache and processed data (not tracked)
+├── results/               evaluation runs (not tracked)
+├── docker-compose.yml     Neo4j
+└── Makefile
+```
+
+## Running the full system
+
+Requirements for the full system: Python 3.12 with uv, Docker, a Pinecone API key, a Gemini API key or Ollama, and an NCBI API key with a contact email.
+
+1. Configure. All settings live in `.env`; `.env.example` lists each one with its default.
+
+   ```bash
+   cp .env.example .env
+   ```
+
+2. Install and start Neo4j.
+
+   ```bash
+   make setup
+   make neo4j-up
+   make check
+   ```
+
+3. Ingest and index (s01 to s05).
+
+   ```bash
+   make ingest
+   make index
+   ```
+
+4. Extract claims and build the graph (s06, s07). Extraction stops when the provider's quota runs out and resumes from the next unfinished paper.
+
+   ```bash
+   .venv/bin/python -m ingestion.s06_extract_claims --condition pcos --order tier
+   make graph
+   ```
+
+5. Serve the API on http://localhost:8000.
+
+   ```bash
+   make api
+   ```
+
+6. Ask a question.
+
+   ```bash
+   curl -X POST http://localhost:8000/query/agent \
+     -H "Content-Type: application/json" \
+     -d '{"question": "Is metformin as effective as oral contraceptives for hirsutism?"}'
+   ```
+
+Notes:
+
+- `make check` reports each service as PASS, FAIL or SKIP.
+- The first `make index` downloads the MedCPT encoders. The cross-encoder can be fetched with `hf download ncbi/MedCPT-Cross-Encoder`. At query time models load from the local cache only.
+- `make graph` skips the rebuild when claims and rules are unchanged; `make graph ARGS=--force` rebuilds anyway.
+- If Neo4j is down, `/query/graphrag` returns 503, `/query/rag` keeps working and `/query/agent` answers on the vector route.
+
+## Command reference
+
+Make targets:
+
+| Command | What it does |
+|---|---|
+| `make setup` | virtual environment and dependencies |
+| `make check` | check every external service |
+| `make neo4j-up`, `make neo4j-down` | start or stop Neo4j |
+| `make ingest` | s01 to s04 (also `ingest-search`, `ingest-metadata`, `ingest-entities`, `ingest-store`) |
+| `make index` | s05: embed and index in Pinecone |
+| `make graph` | s07: build the graph in Neo4j |
+| `make api` | serve the API |
+| `make eval-generate` | evaluation stage A: answer the questions with each pipeline |
+| `make ollama-restart` | apply the judge's Ollama settings and restart Ollama |
+| `make eval-score` | evaluation stage B: score cached answers with the local judge |
+| `make eval` | both stages in one run |
+| `make lint`, `make format`, `make test` | ruff and pytest |
+| `make frontend` | serve the web interface |
+| `make frontend-test` | frontend lint, format check, type check and tests |
+| `make frontend-samples` | regenerate the sample snapshot |
+
+Scripts:
+
+```bash
+.venv/bin/python -m scripts.search "Is PCOS associated with depression?"    # ranked sources only
+.venv/bin/python -m scripts.ask "Is PCOS associated with depression?"       # vector answer
+.venv/bin/python -m scripts.compare "Is PCOS associated with depression?"   # all three pipelines
+.venv/bin/python -m scripts.router_check                                     # agent routes, no LLM
+.venv/bin/python -m scripts.dev_eval --label <name> --answers                # development set report
+.venv/bin/python -m scripts.compare_runs results/<run a> results/<run b>      # one pipeline across two runs
+.venv/bin/python -m scripts.claim_audit                                      # judge audit of sampled claims
+.venv/bin/python -m scripts.eval_review                                      # check references against cited abstracts
+.venv/bin/python -m scripts.judge_agreement results/<run>/judge_samples_labelled.csv
+```
+
+Evaluation options:
+
+- `make eval-generate ARGS="--pipelines vector,graph --limit 5"` runs a subset.
+- `make eval-score ARGS=--rescore-failed` re-runs only metrics that failed with errors.
+- `.venv/bin/python -m backend.evaluation.run_eval --report-only --date <YYYY-MM-DD> --out results/<run>` rebuilds the report from cached scores.
+- Each run writes `summary.md`, `summary.json`, `per_question.csv` and `judge_samples.csv` to `results/`.
+
+Tests that call real services are marked `integration` and skipped by default.
+
+## Tech stack
+
+- **Python 3.12, FastAPI, pydantic:** API and data models
+- **PubMed E-utilities:** paper search and metadata
+- **PubTator3:** biomedical entity and relation annotations
+- **SQLite:** chunk store (papers, sentences, chunks, entities)
+- **MedCPT:** query encoder, article encoder (768 dimensions, dot product) and cross-encoder
+- **Pinecone:** vector index, one namespace per condition
+- **Neo4j 5:** claim and finding graph
+- **LangGraph:** agent state graph
+- **Gemini API or Ollama:** answer generation and claim extraction
+- **Ragas, local Ollama judge:** evaluation
+- **LangSmith:** optional tracing
+- **React, Vite, TypeScript, Cytoscape.js:** web interface
+- **pytest, ruff, Vitest, ESLint:** tests, lint and format
+
+## Build phases
+
+| Phase | Capability | Key endpoints and commands |
+|---|---|---|
+| 0 | Project setup, configuration, service checks, Neo4j in Docker | `make setup`, `make check`, `make neo4j-up` |
+| 1 | PubMed ingestion: search, metadata, PubTator3 annotations, chunk store | `make ingest` |
+| 2 | Vector RAG with MedCPT, Pinecone, re-ranking and citation checks | `make index`, `POST /query/rag` |
+| 3 | Claim extraction, evidence graph with grades, GraphRAG | `python -m ingestion.s06_extract_claims`, `make graph`, `POST /query/graphrag` |
+| 4 | Agent pipeline with rule-based routing and traces | `POST /query/agent`, `python -m scripts.router_check` |
+| 5 | Evaluation: Ragas and custom metrics, bootstrap intervals, judge check | `make eval-generate`, `make eval-score` |
+| 6 | Web interface: query, agent trace, graph and evaluation pages; live and sample mode | `make frontend`, `GET /evaluations` |
+| 7 | Agent v2: concept name variants, abstention retry, rule-based citation check; development set; evaluation v2 | `python -m scripts.dev_eval`, `python -m scripts.compare_runs` |
 
 ## Design decisions
 
