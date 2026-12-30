@@ -35,7 +35,6 @@ flowchart LR
     A --> API
     API --> UI[React UI]
 ```
-```
 
 - **Vector RAG:** MedCPT query embeddings search abstract chunks in Pinecone, a MedCPT cross-encoder re-ranks them, and the answer cites PubMed IDs that are checked against the retrieved sources.
 - **Evidence graph:** an LLM extracts claims from each abstract, and a claim is kept only if its quote appears word for word in the source sentence. Claims are grouped into findings in Neo4j, with each paper's stance and links between contradicting claims.
