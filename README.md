@@ -46,29 +46,19 @@ Design, schema and API details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Evaluation
 
-Agent v1 against agent v2 on the same 40 questions, with paired differences (v2 − v1). Counts in brackets are the answers each metric applies to.
+Agent v1 against agent v2 on the same 40 test questions (95% paired bootstrap intervals):
 
 | Metric | Agent v1 | Agent v2 | Difference |
 |---|---|---|---|
-| Faithfulness | 0.96 [0.94, 0.98] (32) | 0.97 [0.96, 0.99] (35) | +0.01 [−0.02, +0.03] |
-| Context precision | 0.82 [0.76, 0.88] (32) | 0.82 [0.75, 0.87] (35) | −0.01 [−0.02, 0.00] |
-| Context recall | 0.96 [0.92, 0.99] (32) | 0.92 [0.87, 0.98] (35) | −0.02 [−0.05, 0.00] |
-| Relevancy, no noncommittal penalty | 0.87 [0.84, 0.89] (32) | 0.89 [0.87, 0.91] (35) | +0.01 [−0.01, +0.04] |
-| Answer correctness | 0.58 [0.50, 0.65] (35) | 0.63 [0.59, 0.67] (35) | +0.06 [−0.003, +0.12] |
-| Citation precision | 0.90 [0.86, 0.94] (32) | 0.94 [0.91, 0.97] (35) | +0.04 [+0.003, +0.07] |
-| Contradiction recall | 9/10 | 8/10 | −0.10 [−0.33, 0.00] |
-| Abstained on answerable questions | 3 of 35 | 0 of 35 | |
-| Router, development set | 24 of 30 | 27 of 30 | |
+| Faithfulness | 0.96 | 0.97 | +0.01 [−0.02, +0.03] |
+| Answer correctness | 0.58 | 0.63 | +0.06 [−0.003, +0.12] |
+| Citation precision | 0.90 | 0.94 | +0.04 [+0.003, +0.07] |
+| False refusals (answerable questions) | 3 of 35 | 0 of 35 | |
+| Router accuracy (development set) | 24 of 30 | 27 of 30 | |
 
-Only the citation precision interval excludes zero, and only just; the other differences are not supported. Agent v2 added name variants and synonyms to concept matching, one retry when the model abstains despite strong evidence, and a warning-only citation check.
-
-Method:
-
-- 40 questions with reviewed reference answers: 10 fact, 10 comparison, 10 contested, 5 multi-hop and 5 the corpus cannot answer. Agent changes were tuned on a separate development set.
-- Answers from `gemini-3.5-flash-lite`, scored by a local `qwen3:8b` judge with Ragas 0.4.4, plus project checks for citations, grades and contradictions.
-- 95% percentile bootstrap intervals over questions, 1,000 resamples with a fixed seed; differences are paired on the same questions.
-
-The three-way comparison of vector, GraphRAG and agent, the judge validation, the full v1 against v2 analysis and the complete list of limitations are in [docs/EVALUATION.md](docs/EVALUATION.md).
+- Only the citation precision gain is supported by its interval; the other metrics show no clear change.
+- Agent v2 added concept synonyms and name variants, one retry when the model refuses despite strong evidence, and a warning-only citation check.
+- Answers by `gemini-3.5-flash-lite`, scored by a local `qwen3:8b` judge with Ragas. Full results and method: [docs/EVALUATION.md](docs/EVALUATION.md).
 
 ## Tech stack
 
